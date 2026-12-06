@@ -1,0 +1,84 @@
+import io
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from http.server import ThreadingHTTPServer
+
+from openpyxl import load_workbook
+
+from woodpecker_tracker.server import Handler, export_workbook
+
+
+class ExportTests(unittest.TestCase):
+    def test_export_preserves_records_and_treats_notes_as_text(self):
+        data = {
+            "version": 1,
+            "cycles": [{"cycle": 1, "targetDays": 28, "start": "2026-12-07", "finish": ""}],
+            "exercises": [{"cycle": 1, "position": 1, "date": "2026-12-07",
+                           "seconds": 43, "score": 0, "maximum": 2, "note": "=1+1"}],
+            "profiles": {"example": {"games": [{"date": "2026-12-06", "result": "Win",
+                        "rating": 1100, "url": "https://www.chess.com/game/1"}],
+                        "ratings": [{"date": "2026-12-06", "rating": 1108}]}},
+        }
+        workbook = load_workbook(io.BytesIO(export_workbook(data)), data_only=False)
+        self.assertEqual(workbook.sheetnames, ["Cycles", "Exercises", "Rapid games", "Rapid ratings"])
+        self.assertEqual(workbook["Exercises"]["D2"].value, 43)
+        self.assertEqual(workbook["Exercises"]["E2"].value, 0)
+        self.assertEqual(workbook["Exercises"]["G2"].value, "=1+1")
+        self.assertEqual(workbook["Exercises"]["G2"].data_type, "s")
+        self.assertEqual(workbook["Rapid ratings"]["C2"].value, 1108)
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        Handler.data_path = Path(self.tmp.name) / "records.json"
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.state_lock = threading.Lock()
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def post(self, path, body, origin=None, revision="empty"):
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json", "X-Tracker-Request": "1",
+                     "X-Tracker-Revision": revision, "Origin": origin or self.base})
+        return urllib.request.urlopen(req)
+
+    def test_save_reload_and_conflicting_updates(self):
+        with urllib.request.urlopen(self.base + "/api/data") as response:
+            initial = json.load(response)
+        self.assertEqual(initial, {"data": None, "revision": "empty"})
+        with self.post("/api/data", {"version": 1, "value": "first"}) as response:
+            revision = json.load(response)["revision"]
+        with self.assertRaises(urllib.error.HTTPError) as conflict:
+            self.post("/api/data", {"version": 1, "value": "stale"})
+        self.assertEqual(conflict.exception.code, 409)
+        with self.post("/api/data", {"version": 1, "value": "updated"}, revision=revision):
+            pass
+        with urllib.request.urlopen(self.base + "/api/data") as response:
+            self.assertEqual(json.load(response)["data"]["value"], "updated")
+
+    def test_cross_origin_write_and_unknown_host_are_rejected(self):
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            self.post("/api/data", {"version": 1}, origin="https://example.com")
+        self.assertEqual(rejected.exception.code, 403)
+        req = urllib.request.Request(self.base + "/api/data", headers={"Host": "example.com"})
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(req)
+        self.assertEqual(rejected.exception.code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

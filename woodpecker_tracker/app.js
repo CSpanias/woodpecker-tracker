@@ -1,0 +1,503 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const DAY = 86400000;
+const USERNAME = /^[A-Za-z0-9_-]{1,50}$/;
+let state;
+let cycleNo = 1;
+let groupNo = 0;
+let activeUser = "";
+let loading = false;
+let revision = null;
+let timer = null;
+
+const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+const today = () => new Date().toISOString().slice(0, 10);
+const dateNumber = (date) => Date.parse(`${date}T00:00:00Z`);
+function addDays(date, count) {
+  const timestamp = dateNumber(date);
+  return Number.isFinite(timestamp) ? new Date(timestamp + count * DAY).toISOString().slice(0, 10) : "";
+}
+const displayDate = (date) => date || "—";
+const isInteger = (v, min = 0) => Number.isInteger(v) && v >= min;
+
+function notify(message, error = false) {
+  const el = $("#notice");
+  el.textContent = message;
+  el.className = error ? "error" : "";
+  el.hidden = false;
+  window.scrollTo({top: 0, behavior: "smooth"});
+}
+function setBusy(button, busy, label) {
+  button.disabled = busy;
+  button.textContent = busy ? label : button.dataset.label;
+}
+async function request(path, data) {
+  const headers = {"Content-Type": "application/json", "X-Tracker-Request": "1"};
+  if (path === "/api/data" && data !== undefined) headers["X-Tracker-Revision"] = revision;
+  const response = await fetch(path, data === undefined ? {} : {
+    method: "POST",
+    headers,
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try { message = (await response.json()).error || message; } catch (error) { console.error(error); }
+    throw new Error(message);
+  }
+  return response;
+}
+async function persist(next) {
+  const response = await request("/api/data", next);
+  revision = (await response.json()).revision;
+  state = next;
+}
+function clone(value) { return structuredClone(value); }
+
+function emptyData() {
+  const start = addDays(today(), 1);
+  return {
+    version: 1,
+    cycles: Array.from({length: 7}, (_, i) => ({
+      cycle: i + 1, start: i === 0 ? start : "", finish: "", targetDays: i === 0 ? 28 : null,
+    })),
+    exercises: Array.from({length: 7 * 222}, (_, i) => ({
+      cycle: Math.floor(i / 222) + 1,
+      position: (i % 222) + 1,
+      date: i < 222 ? addDays(start, Math.floor(i / 8)) : "",
+      seconds: null, score: null, maximum: null, note: "",
+    })),
+    profiles: {},
+  };
+}
+function validateData(data) {
+  if (!data || data.version !== 1 || !Array.isArray(data.cycles) ||
+      data.cycles.length !== 7 || !Array.isArray(data.exercises) ||
+      !data.exercises.length || !data.profiles || typeof data.profiles !== "object" ||
+      Array.isArray(data.profiles)) {
+    throw new Error("Unsupported or incomplete backup.");
+  }
+  const cycleIds = new Set(data.cycles.map((c) => c.cycle));
+  if (cycleIds.size !== 7 || [...cycleIds].some((c) => !isInteger(c, 1) || c > 7)) {
+    throw new Error("Backup must contain cycles 1 through 7.");
+  }
+  const seen = new Set();
+  for (const e of data.exercises) {
+    if (!cycleIds.has(e.cycle) || !isInteger(e.position, 1) ||
+        (e.seconds !== null && !isInteger(e.seconds)) ||
+        (e.score !== null && !isInteger(e.score)) ||
+        (e.maximum !== null && !isInteger(e.maximum, 1)) ||
+        (e.score !== null && e.maximum !== null && e.score > e.maximum)) {
+      throw new Error("Backup contains invalid exercise data.");
+    }
+    const key = `${e.cycle}:${e.position}`;
+    if (seen.has(key)) throw new Error("Backup contains duplicate exercises.");
+    seen.add(key);
+  }
+  for (const [user, profile] of Object.entries(data.profiles)) {
+    if (!USERNAME.test(user) || !Array.isArray(profile.games) || !Array.isArray(profile.ratings)) {
+      throw new Error("Backup contains invalid Chess.com profile data.");
+    }
+  }
+}
+function chosenCycle() { return state.cycles.find((c) => c.cycle === cycleNo); }
+function exercisesFor(cycle) {
+  return state.exercises.filter((e) => e.cycle === cycle).sort((a, b) => a.position - b.position);
+}
+function elapsedDays(c) {
+  if (!c.start || !c.finish) return null;
+  const days = Math.round((dateNumber(c.finish) - dateNumber(c.start)) / DAY) + 1;
+  return days >= 1 ? days : null;
+}
+function targetFor(cycle) {
+  if (cycle.targetDays != null) return cycle.targetDays;
+  const previous = state.cycles.find((c) => c.cycle === cycle.cycle - 1);
+  const previousDays = previous && elapsedDays(previous);
+  return previousDays ? Math.ceil(previousDays / 2) : null;
+}
+function plannedFinish(cycle) {
+  const target = targetFor(cycle);
+  return cycle.start && target ? addDays(cycle.start, target - 1) : "";
+}
+function stat(label, value, detail) {
+  return `<div class="stat"><span>${escapeHTML(label)}</span><strong>${escapeHTML(value)}</strong><small>${escapeHTML(detail)}</small></div>`;
+}
+function trainingStats(items) {
+  const scored = items.filter((e) => e.score !== null);
+  const timed = items.filter((e) => e.seconds !== null);
+  const points = scored.reduce((sum, e) => sum + e.score, 0);
+  const missing = scored.filter((e) => e.maximum === null).length;
+  const maximum = scored.reduce((sum, e) => sum + (e.maximum || 0), 0);
+  return {scored, timed, points, missing, maximum, seconds: timed.reduce((s, e) => s + e.seconds, 0)};
+}
+function renderTraining() {
+  const cycle = chosenCycle();
+  const items = exercisesFor(cycleNo);
+  const stats = trainingStats(items);
+  const percentage = !stats.missing && stats.maximum ? `${(100 * stats.points / stats.maximum).toFixed(1)}%` : "—";
+  $("#cycle-stats").innerHTML =
+    stat("Completed", `${stats.scored.length} / ${items.length}`, "scored exercises") +
+    stat("Solve time", `${(stats.seconds / 60).toFixed(1)} min`, `${stats.timed.length} timed exercises`) +
+    stat("Score", percentage, stats.missing ? `${stats.missing} missing maximum` : `${stats.points} / ${stats.maximum} points`) +
+    stat("Planned finish", displayDate(plannedFinish(cycle)), cycle.finish ? `Finished ${cycle.finish}` : "not yet completed");
+  $("#cycle-status").textContent = cycle.finish ? "Completed" : cycle.start ? "In progress / planned" : "Not scheduled";
+  $("#cycle-start").value = cycle.start;
+  $("#cycle-target").value = cycle.targetDays ?? "";
+  $("#cycle-target").placeholder = targetFor(cycle) ? `Suggested: ${targetFor(cycle)}` : "Set a target";
+  $("#cycle-finish").value = cycle.finish;
+  $("#planned-finish").textContent = displayDate(plannedFinish(cycle));
+  $("#progress-bars").innerHTML = state.cycles.map((c) => {
+    const all = exercisesFor(c.cycle);
+    const completed = all.filter((e) => e.score !== null).length;
+    const width = all.length ? Math.min(100, 100 * completed / all.length) : 0;
+    return `<div class="progress-row"><strong>Cycle ${c.cycle}</strong><div class="bar"><span style="width:${width}%"></span></div><span>${completed} / ${all.length}</span></div>`;
+  }).join("");
+  const days = {};
+  for (const item of items) {
+    if (item.date) (days[item.date] ||= []).push(item);
+  }
+  $("#session-rows").innerHTML = Object.entries(days).sort(([a], [b]) => a.localeCompare(b)).map(([date, daily]) => {
+    const data = trainingStats(daily);
+    const points = data.scored.length ? `${data.points} / ${data.missing ? "?" : data.maximum}` : "—";
+    return `<tr><td>${escapeHTML(date)}</td><td>${daily.length}</td><td>${data.scored.length}</td><td>${(data.seconds / 60).toFixed(1)} min</td><td>${points}</td></tr>`;
+  }).join("") || '<tr><td colspan="5" class="muted">No exercise dates set for this cycle.</td></tr>';
+  renderExercises(items);
+}
+function renderExercises(items) {
+  const groups = Math.ceil(items.length / 8);
+  groupNo = Math.max(0, Math.min(groupNo, groups - 1));
+  const subset = items.slice(groupNo * 8, groupNo * 8 + 8);
+  $("#group-label").textContent = groups ? `Group ${groupNo + 1} of ${groups}` : "No exercises";
+  $("#prev-group").disabled = groupNo === 0;
+  $("#next-group").disabled = groupNo >= groups - 1;
+  $("#exercise-rows").innerHTML = subset.map((e) => `<tr data-position="${e.position}">
+    <td class="exercise-number">#${e.position}</td>
+    <td><input data-field="date" type="date" aria-label="Exercise ${e.position} date" value="${escapeHTML(e.date)}"></td>
+    <td><input data-field="seconds" type="number" min="0" step="1" aria-label="Exercise ${e.position} solve seconds" value="${escapeHTML(e.seconds ?? "")}"></td>
+    <td><input data-field="score" type="number" min="0" step="1" aria-label="Exercise ${e.position} score" value="${escapeHTML(e.score ?? "")}"></td>
+    <td><input data-field="maximum" type="number" min="1" step="1" aria-label="Exercise ${e.position} maximum" value="${escapeHTML(e.maximum ?? "")}"></td>
+    <td><input class="note" data-field="note" aria-label="Exercise ${e.position} note" value="${escapeHTML(e.note)}" placeholder="Optional"></td><td><button class="button secondary timer-button" type="button" aria-label="Start timer for exercise ${e.position}">Start</button></td></tr>`).join("");
+}
+function dirtyExerciseRows() {
+  return [...$("#exercise-rows").querySelectorAll("tr")].some((row) => {
+    const item = state.exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
+    return [...row.querySelectorAll("input")].some((input) => {
+      const old = item[input.dataset.field];
+      return input.value !== String(old ?? "");
+    });
+  });
+}
+function canLeaveGroup() {
+  if (timer) { notify("Stop the exercise timer before leaving this group.", true); return false; }
+  return !dirtyExerciseRows() || window.confirm("Discard unsaved exercise edits? Save exercises first to keep them.");
+}
+function dirtyCycle() {
+  const cycle = chosenCycle();
+  return $("#cycle-start").value !== cycle.start || $("#cycle-finish").value !== cycle.finish ||
+    $("#cycle-target").value !== String(cycle.targetDays ?? "");
+}
+function canLeaveCycle() {
+  return !dirtyCycle() || window.confirm("Discard unsaved cycle edits? Save the cycle first to keep them.");
+}
+function readNumber(input, minimum) {
+  if (input.value === "") return null;
+  const value = Number(input.value);
+  if (!isInteger(value, minimum)) throw new Error(`Enter a whole number of at least ${minimum}.`);
+  return value;
+}
+
+function profileFor(user) { return state.profiles[user.toLowerCase()]; }
+function gameScore(games) {
+  if (!games.length) return "—";
+  return `${(100 * games.reduce((sum, g) => sum + (g.result === "Win" ? 1 : g.result === "Draw" ? 0.5 : 0), 0) / games.length).toFixed(1)}%`;
+}
+function results(games) {
+  return ["Win", "Draw", "Loss"].map((r) => games.filter((g) => g.result === r).length);
+}
+function safeGameUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && (parsed.hostname === "chess.com" || parsed.hostname.endsWith(".chess.com")) ? parsed.href : "";
+  } catch { return ""; }
+}
+function renderChess() {
+  const profile = profileFor(activeUser);
+  const games = profile?.games || [];
+  const [wins, draws, losses] = results(games);
+  const rating = profile?.currentRating ?? profile?.ratings?.at(-1)?.rating ?? "—";
+  const ratingLabel = profile?.currentRating != null ? "current API Rapid rating" : "saved baseline rating";
+  $("#chess-stats").innerHTML = stat("Rapid rating", rating, ratingLabel) +
+    stat("Rapid games", games.length, "cached completed games") +
+    stat("Game score", gameScore(games), "wins + half of draws") +
+    stat("W / D / L", `${wins} / ${draws} / ${losses}`, "cached period");
+  $("#refresh-status").textContent = profile?.refreshedAt ? `Last refreshed: ${profile.refreshedAt}. Fetched from ${profile.coverageFrom} to ${profile.coverageThrough} (UTC).` : "Not refreshed yet. Refresh to see games.";
+  const months = {};
+  for (const game of games) (months[game.date.slice(0, 7)] ||= []).push(game);
+  $("#monthly-stats").innerHTML = Object.entries(months).sort(([a], [b]) => b.localeCompare(a)).map(([month, list]) => {
+    const counts = results(list);
+    const segments = counts.map((n) => `<span style="width:${100 * n / list.length}%"></span>`).join("");
+    return `<div class="month-row"><strong>${escapeHTML(month)}</strong><div class="result-bar">${segments}</div><span class="result-text">${counts.join(" / ")} · ${list.length}</span></div>`;
+  }).join("") || '<p class="subtle">No Rapid games loaded for this username.</p>';
+  renderComparison(profile);
+  renderRatingHistory(profile);
+  $("#game-rows").innerHTML = [...games].sort((a, b) => (b.endTime || b.date).localeCompare(a.endTime || a.date)).slice(0, 50).map((g) => {
+    const url = safeGameUrl(g.url);
+    return `<tr><td>${escapeHTML(g.date)}</td><td class="result-${escapeHTML(g.result.toLowerCase())}">${escapeHTML(g.result)}</td><td>${escapeHTML(g.color)}</td><td>${escapeHTML(g.rating ?? "—")}</td><td>${escapeHTML(g.opponentRating ?? "—")}</td><td>${escapeHTML(g.control || "—")}</td><td>${url ? `<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : "—"}</td></tr>`;
+  }).join("");
+}
+function renderRatingHistory(profile) {
+  const games = [...(profile?.games || [])].filter((g) => Number.isFinite(g.rating))
+    .sort((a, b) => (a.endTime || a.date).localeCompare(b.endTime || b.date));
+  const snapshots = [...(profile?.ratings || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const notes = snapshots.length
+    ? `<div class="snapshots"><strong>Refresh snapshots:</strong> ${snapshots.map((s) => `${escapeHTML(s.date)}: ${escapeHTML(s.rating)}`).join(" · ")}</div>` : "";
+  if (!games.length) { $("#rating-history").innerHTML = `<p class="subtle">No archived ratings loaded yet.</p>${notes}`; return; }
+  const values = games.map((g) => g.rating), min = Math.min(...values), max = Math.max(...values);
+  const range = Math.max(1, max - min);
+  const points = values.map((value, i) => `${(10 + i * 780 / Math.max(1, values.length - 1)).toFixed(1)},${(140 - (value - min) * 120 / range).toFixed(1)}`).join(" ");
+  $("#rating-history").innerHTML = `<svg class="rating-chart" viewBox="0 0 800 160" preserveAspectRatio="none" role="img" aria-label="Rapid rating history: ${min} to ${max}"><polyline points="${points}" fill="none" stroke="#438d69" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+    <div class="rating-legend"><span>${escapeHTML(games[0].date)}</span><span>${min}–${max} rating</span><span>${escapeHTML(games[games.length - 1].date)}</span></div>${notes}`;
+}
+function renderComparison(profile) {
+  const cycle = chosenCycle();
+  const target = targetFor(cycle);
+  if (!cycle.start || !target) {
+    $("#comparison").innerHTML = '<p class="subtle">Add a start date and target for the selected cycle.</p>';
+    return;
+  }
+  const end = cycle.finish || [today(), plannedFinish(cycle)].sort()[0];
+  if (end < cycle.start) {
+    $("#comparison").innerHTML = '<p class="subtle">This cycle has not started yet.</p>';
+    return;
+  }
+  const length = Math.round((dateNumber(end) - dateNumber(cycle.start)) / DAY) + 1;
+  const before = addDays(cycle.start, -length);
+  const games = profile?.games || [];
+  const baseline = games.filter((g) => g.date >= before && g.date < cycle.start);
+  const during = games.filter((g) => g.date >= cycle.start && g.date <= end);
+  const covered = profile?.coverageFrom && profile.coverageFrom <= before &&
+    profile.coverageThrough && profile.coverageThrough >= end;
+  const description = (list) => {
+    const opponents = list.filter((g) => Number.isFinite(g.opponentRating));
+    const average = opponents.length ? Math.round(opponents.reduce((sum, g) => sum + g.opponentRating, 0) / opponents.length) : null;
+    return `${list.length} games · ${gameScore(list)} · ${results(list).join(" / ")} W/D/L${average === null ? "" : ` · avg opponent ${average}`}`;
+  };
+  $("#comparison").innerHTML = `<div class="comparison-row"><span>Before<br><small class="muted">${before} to ${addDays(cycle.start, -1)}</small></span><strong>${escapeHTML(description(baseline))}</strong></div>
+    <div class="comparison-row"><span>During<br><small class="muted">${cycle.start} to ${end}</small></span><strong>${escapeHTML(description(during))}</strong></div>
+    ${covered ? "" : '<p class="hint">Coverage is incomplete or unverified. Refresh from at least the baseline start date to compare reliably.</p>'}`;
+}
+
+const DRAW_RESULTS = new Set(["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]);
+const LOSS_RESULTS = new Set(["checkmated", "resigned", "timeout", "abandoned", "lose"]);
+function mapGame(game, username) {
+  if (game.time_class !== "rapid" || game.rules !== "chess") return null;
+  const color = ["white", "black"].find((side) => game[side]?.username?.toLowerCase() === username);
+  if (!color || !game.url || !Number.isFinite(game.end_time)) throw new Error("Chess.com returned a game with missing player or date data.");
+  const player = game[color], opponent = game[color === "white" ? "black" : "white"];
+  const result = player.result === "win" ? "Win" : DRAW_RESULTS.has(player.result) ? "Draw" : LOSS_RESULTS.has(player.result) ? "Loss" : null;
+  if (!result) throw new Error(`Unrecognized Chess.com game result: ${player.result}`);
+  const endTime = new Date(game.end_time * 1000).toISOString();
+  return {date: endTime.slice(0, 10), endTime, url: game.url, result,
+    color: color === "white" ? "White" : "Black", rating: player.rating ?? null,
+    opponentRating: opponent?.rating ?? null, control: game.time_control || "",
+    rated: !!game.rated, note: ""};
+}
+async function chessRequest(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Chess.com request failed (${response.status}): ${url}`);
+  return response.json();
+}
+async function fetchChess(user, start, progress) {
+  const now = today();
+  if (!start || start > now) throw new Error("Choose a start date no later than today.");
+  const months = [];
+  let year = Number(start.slice(0, 4)), month = Number(start.slice(5, 7));
+  const lastYear = Number(now.slice(0, 4)), lastMonth = Number(now.slice(5, 7));
+  while (year < lastYear || (year === lastYear && month <= lastMonth)) {
+    months.push(`${year}/${String(month).padStart(2, "0")}`);
+    month++;
+    if (month === 13) { month = 1; year++; }
+    if (months.length > 120) throw new Error("Choose a date within the last 10 years.");
+  }
+  const prefix = `https://api.chess.com/pub/player/${encodeURIComponent(user)}`;
+  const stats = await chessRequest(`${prefix}/stats`);
+  const games = [];
+  for (const [index, monthPath] of months.entries()) {
+    progress(`Fetching ${monthPath} (${index + 1} of ${months.length})…`);
+    const archive = await chessRequest(`${prefix}/games/${monthPath}`);
+    if (!Array.isArray(archive.games)) throw new Error(`Invalid Chess.com archive for ${monthPath}.`);
+    for (const raw of archive.games) {
+      const game = mapGame(raw, user);
+      if (game && game.date >= start && game.date <= now) games.push(game);
+    }
+  }
+  return {games, currentRating: stats.chess_rapid?.last?.rating ?? null, through: now};
+}
+function mergeGames(existing, fresh) {
+  const byUrl = new Map(existing.map((g) => [g.url, g]));
+  for (const game of fresh) {
+    const old = byUrl.get(game.url);
+    byUrl.set(game.url, {...old, ...game, note: old?.note || game.note});
+  }
+  return [...byUrl.values()];
+}
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = filename; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function registerEvents() {
+  for (const button of document.querySelectorAll("button")) button.dataset.label = button.textContent;
+  for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => {
+    if (tab.dataset.tab !== "training" && (!canLeaveGroup() || !canLeaveCycle())) return;
+    if (tab.dataset.tab !== "training") renderTraining();
+    for (const item of document.querySelectorAll(".tab")) {
+      item.classList.toggle("active", item === tab);
+      item.setAttribute("aria-selected", item === tab ? "true" : "false");
+    }
+    for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== tab.dataset.tab;
+    if (tab.dataset.tab === "chess") renderChess();
+  });
+  $("#cycle-select").addEventListener("change", (event) => {
+    if (!canLeaveGroup() || !canLeaveCycle()) { event.target.value = cycleNo; return; }
+    cycleNo = Number(event.target.value); groupNo = 0; renderTraining(); renderChess();
+  });
+  $("#prev-group").addEventListener("click", () => { if (canLeaveGroup() && canLeaveCycle()) { groupNo--; renderTraining(); } });
+  $("#next-group").addEventListener("click", () => { if (canLeaveGroup() && canLeaveCycle()) { groupNo++; renderTraining(); } });
+  $("#exercise-rows").addEventListener("click", (event) => {
+    const button = event.target.closest(".timer-button");
+    if (!button) return;
+    const input = button.closest("tr").querySelector('[data-field="seconds"]');
+    if (timer && timer.button !== button) { notify("Stop the current exercise timer first.", true); return; }
+    if (timer) {
+      input.value = timer.startValue + Math.max(0, Math.round((performance.now() - timer.started) / 1000));
+      clearInterval(timer.interval); timer = null; button.textContent = "Start"; return;
+    }
+    try {
+      const startValue = readNumber(input, 0) ?? 0;
+      const started = performance.now();
+      timer = {button, started, startValue, interval: setInterval(() => {
+        input.value = startValue + Math.max(0, Math.round((performance.now() - started) / 1000));
+      }, 250)};
+      button.textContent = "Stop";
+    } catch (error) { notify(error.message, true); }
+  });
+  $("#cycle-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    try {
+      if (!canLeaveGroup()) return;
+      const next = clone(state), cycle = next.cycles.find((c) => c.cycle === cycleNo);
+      cycle.start = $("#cycle-start").value;
+      cycle.finish = $("#cycle-finish").value;
+      cycle.targetDays = readNumber($("#cycle-target"), 1);
+      if (cycle.finish && (!cycle.start || cycle.finish < cycle.start)) throw new Error("Finish must be on or after the start date.");
+      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); notify("Cycle saved.");
+    } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
+  });
+  $("#plan-dates").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    try {
+      if (dirtyCycle()) throw new Error("Save cycle details before planning exercise dates.");
+      if (!canLeaveGroup()) return;
+      const cycle = chosenCycle(), target = targetFor(cycle);
+      if (!cycle.start || !target) throw new Error("Enter a cycle start date and target before planning.");
+      if (!window.confirm("Replace planned dates for unscored exercises in this cycle? Scored exercise dates will be kept.")) return;
+      const next = clone(state);
+      const items = next.exercises.filter((e) => e.cycle === cycleNo).sort((a, b) => a.position - b.position);
+      const perDay = Math.ceil(items.length / target);
+      items.forEach((item, index) => { if (item.score === null) item.date = addDays(cycle.start, Math.floor(index / perDay)); });
+      setBusy(button, true, "Planning…"); await persist(next); renderTraining(); notify("Exercise dates planned.");
+    } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
+  });
+  $("#save-exercises").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    try {
+      if (timer) throw new Error("Stop the exercise timer before saving.");
+      if (!canLeaveCycle()) return;
+      const next = clone(state);
+      for (const row of $("#exercise-rows").querySelectorAll("tr")) {
+        const item = next.exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
+        item.date = row.querySelector('[data-field="date"]').value;
+        item.seconds = readNumber(row.querySelector('[data-field="seconds"]'), 0);
+        item.score = readNumber(row.querySelector('[data-field="score"]'), 0);
+        item.maximum = readNumber(row.querySelector('[data-field="maximum"]'), 1);
+        item.note = row.querySelector('[data-field="note"]').value;
+        if (item.score !== null && !item.date) throw new Error(`Exercise ${item.position}: a scored exercise needs its actual date.`);
+        if (item.score !== null && item.maximum !== null && item.score > item.maximum) throw new Error(`Exercise ${item.position}: score cannot exceed maximum.`);
+      }
+      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); notify("Exercises saved locally.");
+    } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
+  });
+  $("#chess-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("#refresh-button"), user = $("#username").value.trim().toLowerCase();
+    try {
+      if (!USERNAME.test(user)) throw new Error("Enter a valid Chess.com username.");
+      if (loading) return;
+      loading = true; setBusy(button, true, "Refreshing…");
+      const fetched = await fetchChess(user, $("#games-from").value, (text) => { $("#refresh-status").textContent = text; });
+      const next = clone(state);
+      const old = next.profiles[user] || {games: [], ratings: []};
+      next.activeUser = user;
+      const from = $("#games-from").value;
+      const overlaps = old.coverageFrom && old.coverageThrough && from <= addDays(old.coverageThrough, 1) && fetched.through >= old.coverageFrom;
+      const ratings = [...old.ratings];
+      if (fetched.currentRating !== null) {
+        const snapshot = {date: fetched.through, rating: fetched.currentRating, phase: "Refresh", note: "Current Rapid rating at refresh"};
+        const index = ratings.findIndex((r) => r.date === snapshot.date && r.phase === "Refresh");
+        if (index >= 0) ratings[index] = snapshot; else ratings.push(snapshot);
+      }
+      next.profiles[user] = {...old, ratings, games: mergeGames(old.games, fetched.games), currentRating: fetched.currentRating,
+        coverageFrom: overlaps ? [from, old.coverageFrom].sort()[0] : from,
+        coverageThrough: fetched.through, refreshedAt: new Date().toISOString()};
+      await persist(next); activeUser = user; renderChess(); notify(`Refreshed ${fetched.games.length} Rapid games for ${user}.`);
+    } catch (error) { renderChess(); notify(error.message, true); } finally { loading = false; setBusy(button, false); }
+  });
+  $("#username").addEventListener("change", (e) => { activeUser = e.target.value.trim().toLowerCase(); renderChess(); });
+  $("#backup-button").addEventListener("click", () => {
+    if (timer || dirtyExerciseRows() || dirtyCycle()) { notify("Save your changes and stop any timer before exporting.", true); return; }
+    download(new Blob([JSON.stringify(state, null, 2)], {type: "application/json"}), "woodpecker-backup.json");
+  });
+  $("#export-button").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    try { if (timer || dirtyExerciseRows() || dirtyCycle()) throw new Error("Save your changes and stop any timer before exporting."); setBusy(button, true, "Exporting…"); const response = await request("/api/export-workbook", state); download(await response.blob(), "woodpecker-export.xlsx"); notify("XLSX exported."); }
+    catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
+  });
+  $("#restore-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!window.confirm("Restoring replaces all current app data. Continue?")) return;
+    const button = event.submitter;
+    try {
+      setBusy(button, true, "Restoring…");
+      const next = JSON.parse(await $("#backup-file").files[0].text());
+      validateData(next); await persist(next); cycleNo = 1; groupNo = 0; $("#cycle-select").value = "1";
+      activeUser = state.activeUser || Object.keys(state.profiles)[0] || ""; $("#username").value = activeUser;
+      renderTraining(); renderChess(); notify("Backup restored.");
+    } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
+  });
+}
+
+async function main() {
+  try {
+    const response = await request("/api/data");
+    const responseData = await response.json();
+    const data = responseData.data;
+    revision = responseData.revision;
+    state = data || emptyData();
+    validateData(state);
+    $("#cycle-select").innerHTML = state.cycles.map((c) => `<option value="${c.cycle}">Cycle ${c.cycle}</option>`).join("");
+    activeUser = state.activeUser || Object.keys(state.profiles)[0] || "";
+    $("#username").value = activeUser;
+    $("#games-from").value = addDays(chosenCycle().start || today(), -28);
+    registerEvents(); renderTraining(); renderChess();
+    if (!data) { await persist(state); notify("New tracker ready. Enter your training directly in the app."); }
+  } catch (error) { notify(`Unable to start: ${error.message}`, true); }
+}
+main();
+window.addEventListener("beforeunload", (event) => {
+  if (timer || (state && (dirtyExerciseRows() || dirtyCycle()))) { event.preventDefault(); event.returnValue = ""; }
+});

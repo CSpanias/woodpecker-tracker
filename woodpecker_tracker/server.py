@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Local server and XLSX exporter for Woodpecker Tracker."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+
+ROOT = Path(__file__).resolve().parent
+MAX_BODY = 20 * 1024 * 1024
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(encoded) > MAX_BODY:
+        raise ValueError("Data exceeds the local storage limit")
+    fd, temp = tempfile.mkstemp(prefix=".tracker-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def read_data(path):
+    if not path.exists():
+        return None, "empty"
+    contents = path.read_bytes()
+    return json.loads(contents), hashlib.sha256(contents).hexdigest()
+
+
+def export_workbook(data):
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Unsupported data format")
+    wb = Workbook()
+    cycles = wb.active
+    cycles.title = "Cycles"
+    cycles.append(["Cycle", "Target days", "Start date", "Actual finish date"])
+    for cycle in data.get("cycles", []):
+        cycles.append([cycle.get("cycle"), cycle.get("targetDays"), cycle.get("start"), cycle.get("finish")])
+    exercises = wb.create_sheet("Exercises")
+    exercises.append(["Cycle", "Set position", "Planned / actual date", "Solve time (seconds)",
+                      "Score", "Maximum points", "Note / motif"])
+    for item in data.get("exercises", []):
+        exercises.append([item.get("cycle"), item.get("position"), item.get("date"), item.get("seconds"),
+                          item.get("score"), item.get("maximum"), item.get("note")])
+    games = wb.create_sheet("Rapid games")
+    games.append(["Username", "Game end date (UTC)", "Result", "Color", "Archived game rating",
+                  "Opponent rating", "Time control", "Rated", "Game URL", "Note"])
+    ratings = wb.create_sheet("Rapid ratings")
+    ratings.append(["Username", "Date", "Rating", "Phase", "Note"])
+    for username, profile in data.get("profiles", {}).items():
+        for game in profile.get("games", []):
+            games.append([username, game.get("date"), game.get("result"), game.get("color"),
+                          game.get("rating"), game.get("opponentRating"), game.get("control"),
+                          game.get("rated"), game.get("url"), game.get("note")])
+        for rating in profile.get("ratings", []):
+            ratings.append([username, rating.get("date"), rating.get("rating"),
+                            rating.get("phase"), rating.get("note")])
+    for sheet in wb:
+        # Text is always exported as text, even when it begins with "=".
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="17365D")
+            cell.alignment = Alignment(wrap_text=True)
+        for column in sheet.columns:
+            letter = column[0].column_letter
+            width = max(len(str(cell.value or "")) for cell in column)
+            sheet.column_dimensions[letter].width = min(45, max(14, width + 2))
+    result = io.BytesIO()
+    wb.save(result)
+    return result.getvalue()
+
+
+class Handler(BaseHTTPRequestHandler):
+    data_path = None
+
+    def send_json(self, status, value):
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed_host(self):
+        return self.headers.get("Host", "") in {
+            f"localhost:{self.server.server_port}",
+            f"127.0.0.1:{self.server.server_port}",
+        }
+
+    def do_GET(self):
+        if not self.allowed_host():
+            return self.send_json(400, {"error": "Invalid host"})
+        path = urlsplit(self.path).path
+        if path == "/api/data":
+            try:
+                with self.server.state_lock:
+                    data, revision = read_data(self.data_path)
+                return self.send_json(200, {"data": data, "revision": revision})
+            except (OSError, ValueError) as exc:
+                return self.send_json(500, {"error": f"Could not load saved data: {exc}"})
+        files = {"/": ("index.html", "text/html; charset=utf-8"),
+                 "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                 "/style.css": ("style.css", "text/css; charset=utf-8")}
+        if path not in files:
+            return self.send_json(404, {"error": "Not found"})
+        filename, mime = files[path]
+        body = (ROOT / filename).read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        origin = self.headers.get("Origin", "")
+        host = self.headers.get("Host", "")
+        if not self.allowed_host() or origin != f"http://{host}" or self.headers.get("X-Tracker-Request") != "1":
+            return self.send_json(403, {"error": "Request must originate from the local app"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > MAX_BODY:
+                raise ValueError("Invalid request size")
+            body = json.loads(self.rfile.read(length))
+            if self.path == "/api/data":
+                if not isinstance(body, dict) or body.get("version") != 1:
+                    raise ValueError("Unsupported data format")
+                with self.server.state_lock:
+                    _, current_revision = read_data(self.data_path)
+                    if self.headers.get("X-Tracker-Revision") != current_revision:
+                        return self.send_json(409, {"error": "Data changed in another tab. Reload before saving; copy any unsaved edits first."})
+                    write_json(self.data_path, body)
+                    _, revision = read_data(self.data_path)
+                return self.send_json(200, {"ok": True, "revision": revision})
+            if self.path == "/api/export-workbook":
+                result = export_workbook(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                self.send_header("Content-Disposition", 'attachment; filename="woodpecker-export.xlsx"')
+                self.send_header("Content-Length", str(len(result)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(result)
+                return
+            return self.send_json(404, {"error": "Not found"})
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except OSError as exc:
+            return self.send_json(500, {"error": f"Storage error: {exc}"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path.home() / ".woodpecker-tracker")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    data_path = args.data_dir.expanduser().resolve() / "tracker.json"
+    Handler.data_path = data_path
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        print(f"Could not start server: {exc}", file=sys.stderr)
+        return 1
+    server.state_lock = threading.Lock()
+    print(f"Woodpecker Tracker: http://127.0.0.1:{server.server_port}/", flush=True)
+    print(f"Local data: {data_path}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
