@@ -40,6 +40,8 @@
           <a href="https://www.newinchess.com/the-woodpecker-method" target="_blank" rel="noopener noreferrer">About the book ↗</a></div>
         <p class="subtle">A set is the exercises you repeat; a cycle is one pass through that set, normally up to seven cycles. The book has 222 Easy (1–222), 762 Intermediate (223–984), and 144 Advanced (985–1,128) exercises.</p>
         <p class="hint">Create a new set without replacing previous sets. The app records your progress; it does not contain the exercises.</p>
+        <p><button id="delete-set" type="button" class="button secondary">Delete selected set</button></p>
+        <p class="hint">Deleting a set removes all its cycles and exercise records. At least one set must remain.</p>
         <form id="set-form" class="set-form">
           <label>Template<select id="set-template"><option value="easy">Easy (1–222)</option><option value="custom">Custom range</option></select></label>
           <label>First exercise<input id="set-first" type="number" min="1" max="1128" step="1" value="1" readonly required></label>

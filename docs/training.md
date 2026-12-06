@@ -8,6 +8,8 @@ A **set** is the group of exercises you repeat. A **cycle** is one pass through 
 
 A new tracker starts with the Easy set. To create another, select **Easy** or **Custom range**, enter an optional name, start date, and target days, then select **Create set**. Custom endpoints are inclusive: for example, 400–700 contains 301 exercises. All seven cycles retain the book's exercise numbers. The new set is selected automatically; use the **Set** selector to return to any previous set. Existing records are not replaced.
 
+To delete a set, select it using the **Set** selector, then choose **Delete selected set** and review the confirmation. The selector shows the first cycle's start date and scored count to help distinguish sets with the same name. Deleting permanently removes all of that set's cycles and exercise records, but leaves other sets and Chess.com data intact. Export a JSON backup first if you may need to restore it. At least one set must remain; stop any timer and save or discard edits before deleting.
+
 The first cycle is scheduled across the chosen target days. The app divides the number of exercises by the target days, rounding up to a daily target, then schedules the remainder on the final scheduled day. For small sets or long targets, the schedule may end before the planned finish.
 
 ## Cycle setup

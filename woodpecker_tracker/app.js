@@ -163,9 +163,13 @@ function trainingStats(items) {
   return {scored, timed, points, missing, maximum, seconds: timed.reduce((s, e) => s + e.seconds, 0)};
 }
 function renderTraining() {
-  $("#set-select").innerHTML = state.sets.map((set) =>
-    `<option value="${escapeHTML(set.id)}">${escapeHTML(set.name)}</option>`).join("");
+  $("#set-select").innerHTML = state.sets.map((set) => {
+    const start = set.cycles.find((c) => c.cycle === 1)?.start || "not scheduled";
+    const scored = set.exercises.filter((e) => e.score !== null).length;
+    return `<option value="${escapeHTML(set.id)}">${escapeHTML(set.name)} · Cycle 1: ${escapeHTML(start)} · ${scored} scored</option>`;
+  }).join("");
   $("#set-select").value = state.activeSetId;
+  $("#delete-set").disabled = state.sets.length === 1;
   const cycle = chosenCycle();
   const items = exercisesFor(cycleNo);
   const stats = trainingStats(items);
@@ -447,6 +451,34 @@ function registerEvents() {
       renderTraining(); renderChess();
     } catch (error) { select.value = state.activeSetId; notify(error.message, true); }
     finally { select.disabled = false; }
+  });
+  $("#delete-set").addEventListener("click", async (event) => {
+    const button = event.currentTarget, select = $("#set-select");
+    let deleting = false;
+    try {
+      if (state.sets.length <= 1) throw new Error("At least one set must remain.");
+      if (select.disabled || select.value !== state.activeSetId) throw new Error("Wait for the selected set to finish loading.");
+      if (timer) throw new Error("Stop the exercise timer before deleting a set.");
+      if (dirtyExerciseRows() || dirtyCycle()) throw new Error("Save or discard unsaved edits before deleting a set.");
+      const set = selectedSet();
+      const start = set.cycles.find((c) => c.cycle === 1)?.start || "not scheduled";
+      const scored = set.exercises.filter((e) => e.score !== null).length;
+      const timed = set.exercises.filter((e) => e.seconds !== null).length;
+      if (!window.confirm(`Permanently delete "${set.name}"?\nSet ID: ${set.id}\nCycle 1 start: ${start}\n${scored} scored and ${timed} timed exercises across all cycles.\n\nAll seven cycles, exercise records and notes in this set will be deleted. Other sets and Chess.com data will be kept. Export a backup first if needed.`)) return;
+      const next = clone(state);
+      next.sets = next.sets.filter((item) => item.id !== set.id);
+      next.activeSetId = next.sets[0].id;
+      deleting = true; setBusy(button, true, "Deleting…"); $("#training").inert = true;
+      await persist(next);
+      cycleNo = 1; groupNo = 0; $("#cycle-select").value = "1";
+      renderTraining(); renderChess(); notify(`Deleted set: ${set.name}.`);
+    } catch (error) { notify(error.message, true); }
+    finally {
+      if (deleting) {
+        $("#training").inert = false; setBusy(button, false);
+        button.disabled = state.sets.length === 1;
+      }
+    }
   });
   $("#set-template").addEventListener("change", (event) => {
     const easy = event.target.value === "easy";
