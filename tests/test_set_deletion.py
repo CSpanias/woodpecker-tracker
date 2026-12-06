@@ -1,9 +1,12 @@
 import copy
+import json
 import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+from openpyxl import load_workbook
 
 try:
     from playwright.sync_api import sync_playwright
@@ -32,7 +35,7 @@ def training_set(identifier, start, scored=False):
 
 
 @unittest.skipUnless(sync_playwright, "Playwright is required for browser tests")
-class DeleteSetTests(unittest.TestCase):
+class TrackerBrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
@@ -59,7 +62,7 @@ class DeleteSetTests(unittest.TestCase):
         self.server.state_lock = threading.Lock()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.page = self.browser.new_page()
+        self.page = self.browser.new_page(timezone_id="UTC")
         self.page.goto(f"http://127.0.0.1:{self.server.server_port}/")
         self.page.wait_for_selector("#set-select option", state="attached")
 
@@ -147,6 +150,81 @@ class DeleteSetTests(unittest.TestCase):
         self.assertEqual(self.page.locator("#set-select").input_value(), "empty")
         self.assertEqual(self.page.locator("#set-select option").count(), 2)
         self.assertTrue(self.page.locator("#delete-set").is_enabled())
+
+    def test_export_names_include_scored_range_and_keep_all_data(self):
+        self.data["activeSetId"] = "recorded"
+        selected = self.data["sets"][1]
+        selected["last"] = 8
+        exercise = selected["exercises"][0]
+        selected["exercises"] = [
+            {**exercise, "position": position} for position in range(1, 9)
+        ] + selected["exercises"][1:]
+        write_json(Handler.data_path, self.data)
+        self.page.clock.install(time="2026-12-06T12:00:00Z")
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.page.locator('[data-tab="data"]').click()
+
+        with self.page.expect_download() as backup_event:
+            self.page.locator("#backup-button").click()
+        backup = backup_event.value
+        self.assertEqual(backup.suggested_filename, "woodpecker-backup-061226-E00010008-C1.json")
+        with open(backup.path(), encoding="utf-8") as file:
+            self.assertEqual(json.load(file), self.data)
+
+        with self.page.expect_download() as workbook_event:
+            self.page.locator("#export-button").click()
+        workbook = workbook_event.value
+        self.assertEqual(workbook.suggested_filename, "woodpecker-export-061226-E00010008-C1.xlsx")
+        with open(workbook.path(), "rb") as file:
+            exported = load_workbook(file)
+        sheet = exported["Recorded exercises"]
+        self.assertEqual([sheet.cell(row, 2).value for row in range(2, 10)], list(range(1, 9)))
+        self.assertEqual(exported["Exercises"].max_row, 22)
+
+    def test_export_names_show_exact_sparse_ranges_and_selected_cycle(self):
+        selected = self.data["sets"][0]
+        exercise = selected["exercises"][1]
+        positions = [1, 3, 222, 223, 984, 985, 1129]
+        selected["last"] = 1129
+        selected["exercises"] = selected["exercises"][:1] + [
+            {**exercise, "position": position, "score": 0} for position in positions
+        ] + selected["exercises"][2:]
+        write_json(Handler.data_path, self.data)
+        self.page.clock.install(time="2026-12-06T12:00:00Z")
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.page.select_option("#cycle-select", "2")
+        self.page.locator('[data-tab="data"]').click()
+        with self.page.expect_download() as event:
+            self.page.locator("#backup-button").click()
+        self.assertEqual(
+            event.value.suggested_filename,
+            "woodpecker-backup-061226-E00010001-E00030003-E02220222-I02230223-I09840984-A09850985-X11291129-C2.json",
+        )
+
+    def test_export_names_handle_empty_and_long_range_lists(self):
+        self.page.clock.install(time="2026-12-06T12:00:00Z")
+        self.page.locator('[data-tab="data"]').click()
+        with self.page.expect_download() as event:
+            self.page.locator("#backup-button").click()
+        self.assertEqual(event.value.suggested_filename, "woodpecker-backup-061226-no-scored-C1.json")
+
+        selected = self.data["sets"][0]
+        exercise = selected["exercises"][0]
+        selected["last"] = 99
+        selected["exercises"] = [
+            {**exercise, "position": position, "score": 0} for position in range(1, 100, 2)
+        ] + selected["exercises"][1:]
+        write_json(Handler.data_path, self.data)
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.page.locator('[data-tab="data"]').click()
+        with self.page.expect_download() as event:
+            self.page.locator("#backup-button").click()
+        name = event.value.suggested_filename
+        self.assertTrue(name.endswith("-more-C1.json"))
+        self.assertLess(len(name), 220)
 
 
 if __name__ == "__main__":

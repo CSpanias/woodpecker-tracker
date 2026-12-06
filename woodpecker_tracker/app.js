@@ -427,6 +427,26 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function exportFilename(kind, extension) {
+  const date = new Date();
+  const twoDigits = (number) => String(number).padStart(2, "0");
+  const stamp = `${twoDigits(date.getDate())}${twoDigits(date.getMonth() + 1)}${twoDigits(date.getFullYear() % 100)}`;
+  const difficulty = (position) => position <= 222 ? "E" : position <= 984 ? "I" : position <= 1128 ? "A" : "X";
+  const ranges = [];
+  for (const item of exercisesFor(cycleNo).filter((e) => e.score !== null)) {
+    const level = difficulty(item.position), previous = ranges[ranges.length - 1];
+    if (previous && previous.level === level && previous.last + 1 === item.position) previous.last = item.position;
+    else ranges.push({level, first: item.position, last: item.position});
+  }
+  const parts = [];
+  for (const range of ranges) {
+    const part = `${range.level}${String(range.first).padStart(4, "0")}${String(range.last).padStart(4, "0")}`;
+    if ([...parts, part].join("-").length > 160) { parts.push("more"); break; }
+    parts.push(part);
+  }
+  return `woodpecker-${kind}-${stamp}-${parts.join("-") || "no-scored"}-C${cycleNo}.${extension}`;
+}
+
 function registerEvents() {
   for (const button of document.querySelectorAll("button")) button.dataset.label = button.textContent;
   for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => {
@@ -620,11 +640,11 @@ function registerEvents() {
   });
   $("#backup-button").addEventListener("click", () => {
     if (timer || dirtyExerciseRows() || dirtyCycle()) { notify("Save your changes and stop any timer before exporting.", true); return; }
-    download(new Blob([JSON.stringify(state, null, 2)], {type: "application/json"}), "woodpecker-backup.json");
+    download(new Blob([JSON.stringify(state, null, 2)], {type: "application/json"}), exportFilename("backup", "json"));
   });
   $("#export-button").addEventListener("click", async (event) => {
     const button = event.currentTarget;
-    try { if (timer || dirtyExerciseRows() || dirtyCycle()) throw new Error("Save your changes and stop any timer before exporting."); setBusy(button, true, "Exporting…"); const response = await request("/api/export-workbook", state); download(await response.blob(), "woodpecker-export.xlsx"); notify("XLSX exported."); }
+    try { if (timer || dirtyExerciseRows() || dirtyCycle()) throw new Error("Save your changes and stop any timer before exporting."); const filename = exportFilename("export", "xlsx"); setBusy(button, true, "Exporting…"); const response = await request("/api/export-workbook", state); download(await response.blob(), filename); notify("XLSX exported."); }
     catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
   });
   $("#restore-form").addEventListener("submit", async (event) => {
