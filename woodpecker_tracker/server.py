@@ -55,20 +55,26 @@ def export_workbook(data):
         if not isinstance(sets, list) or not sets:
             raise ValueError("No training sets to export")
     wb = Workbook()
-    cycles = wb.active
-    cycles.title = "Cycles"
+    recorded = wb.active
+    recorded.title = "Recorded exercises"
+    exercise_headers = ["Cycle", "Set position", "Planned / actual date", "Solve time (seconds)",
+                        "Score", "Maximum points", "Note / motif", "Set ID", "Set name"]
+    recorded.append(exercise_headers)
+    cycles = wb.create_sheet("Cycles")
     cycles.append(["Cycle", "Target days", "Start date", "Actual finish date", "Set ID", "Set name"])
     exercises = wb.create_sheet("Exercises")
-    exercises.append(["Cycle", "Set position", "Planned / actual date", "Solve time (seconds)",
-                      "Score", "Maximum points", "Note / motif", "Set ID", "Set name"])
+    exercises.append(exercise_headers)
     for training_set in sets:
         for cycle in training_set["cycles"]:
             cycles.append([cycle.get("cycle"), cycle.get("targetDays"), cycle.get("start"),
                            cycle.get("finish"), training_set["id"], training_set["name"]])
         for item in training_set["exercises"]:
-            exercises.append([item.get("cycle"), item.get("position"), item.get("date"), item.get("seconds"),
-                              item.get("score"), item.get("maximum"), item.get("note"),
-                              training_set["id"], training_set["name"]])
+            row = [item.get("cycle"), item.get("position"), item.get("date"), item.get("seconds"),
+                   item.get("score"), item.get("maximum"), item.get("note"),
+                   training_set["id"], training_set["name"]]
+            exercises.append(row)
+            if any(item.get(key) is not None for key in ("seconds", "score", "maximum")) or item.get("note"):
+                recorded.append(row)
     games = wb.create_sheet("Rapid games")
     games.append(["Username", "Game end date (UTC)", "Result", "Color", "Archived game rating",
                   "Opponent rating", "Time control", "Rated", "Game URL", "Note"])

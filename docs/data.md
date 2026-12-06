@@ -9,7 +9,7 @@ Records are local and unencrypted. Anyone who can access that directory or the l
 ## Backups and exports
 
 - **Export backup** downloads a JSON copy suitable for restoring the app state.
-- **Export XLSX** creates a workbook containing all sets' cycles and exercises, Rapid games, and rating snapshots. Cycle and exercise rows include the set ID and name.
+- **Export XLSX** creates a workbook containing all sets' cycles and exercises, Rapid games, and rating snapshots. The first sheet, **Recorded exercises**, contains rows with a solve time, score, maximum, or note; **Exercises** also includes planned and empty rows. Cycle and exercise rows include the set ID and name.
 - **Restore backup** replaces current app data after confirmation. It accepts a JSON backup, not the XLSX export.
 
 Save any unsaved cycle and exercise changes, and stop active timers, before exporting. Store backups in a safe location.

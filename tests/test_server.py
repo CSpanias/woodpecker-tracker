@@ -25,13 +25,35 @@ class ExportTests(unittest.TestCase):
                         "ratings": [{"date": "2026-12-06", "rating": 1108}]}},
         }
         workbook = load_workbook(io.BytesIO(export_workbook(data)), data_only=False)
-        self.assertEqual(workbook.sheetnames, ["Cycles", "Exercises", "Rapid games", "Rapid ratings"])
+        self.assertEqual(workbook.sheetnames, ["Recorded exercises", "Cycles", "Exercises", "Rapid games", "Rapid ratings"])
         self.assertEqual(workbook["Exercises"]["D2"].value, 43)
         self.assertEqual(workbook["Exercises"]["E2"].value, 0)
         self.assertEqual(workbook["Exercises"]["G2"].value, "=1+1")
         self.assertEqual(workbook["Exercises"]["G2"].data_type, "s")
         self.assertEqual(workbook["Rapid ratings"]["C2"].value, 1108)
         self.assertEqual(workbook["Exercises"]["H2"].value, "original")
+
+    def test_recorded_exercises_first_sheet_excludes_plans_and_keeps_zeroes(self):
+        data = {"version": 2, "sets": [
+            {"id": "empty", "name": "Easy", "cycles": [],
+             "exercises": [{"cycle": 1, "position": 1, "date": "2026-12-07"}]},
+            {"id": "active", "name": "Easy", "cycles": [],
+             "exercises": [
+                 {"cycle": 1, "position": 1, "date": "2026-12-06", "seconds": 0, "score": 0},
+                 {"cycle": 1, "position": 2, "note": "=note"},
+                 {"cycle": 1, "position": 3, "maximum": 2},
+                 {"cycle": 1, "position": 4, "date": "2026-12-07", "note": ""},
+             ]},
+        ], "profiles": {}}
+        workbook = load_workbook(io.BytesIO(export_workbook(data)), data_only=False)
+        sheet = workbook["Recorded exercises"]
+        self.assertEqual(sheet.max_row, 4)
+        self.assertEqual([sheet.cell(row, 2).value for row in range(2, 5)], [1, 2, 3])
+        self.assertEqual(sheet["D2"].value, 0)
+        self.assertEqual(sheet["E2"].value, 0)
+        self.assertEqual(sheet["H2"].value, "active")
+        self.assertEqual(sheet["G3"].data_type, "s")
+        self.assertEqual(workbook["Exercises"].max_row, 6)
 
     def test_export_keeps_sets_separate_and_preserves_book_numbers(self):
         data = {"version": 2, "sets": [
