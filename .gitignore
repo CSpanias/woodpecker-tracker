@@ -8,3 +8,4 @@ data/
 *.xlsx
 *.sqlite*
 *.json.bak
+site/

@@ -1,0 +1,23 @@
+# Data and privacy
+
+## Where records are stored
+
+The local Python server writes `tracker.json` in its data directory, outside the source repository by default. Keep using the same `--data-dir` when restarting, or the app will appear empty.
+
+Records are local and unencrypted. Anyone who can access that directory or the local service may be able to read or change them. The service listens on the loopback interface and is not designed to be exposed publicly.
+
+## Backups and exports
+
+- **Export backup** downloads a JSON copy suitable for restoring the app state.
+- **Export XLSX** creates a workbook containing cycles, exercises, Rapid games, and rating snapshots.
+- **Restore backup** replaces current app data after confirmation. It accepts a JSON backup, not the XLSX export.
+
+Save any unsaved cycle and exercise changes, and stop active timers, before exporting. Store backups in a safe location.
+
+If two tabs have the app open, a stale save is rejected rather than silently overwriting newer records. Copy any unsaved edits before reloading the stale tab.
+
+## Network and hosting
+
+The app contacts the Chess.com public API only when you refresh a username. Training entries stay in local storage and are not submitted to Chess.com.
+
+There are no accounts or automatic cross-device synchronization. A future hosted version would need separate authentication, authorization, secure storage, and a deployment review; do not expose this local server to the internet.

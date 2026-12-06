@@ -21,6 +21,12 @@ By default, records are stored in `~/.woodpecker-tracker/tracker.json`, outside 
 
 To update an installed version from the local checkout, run `uv tool install --force .`. If the executable is not on your path, follow uv's setup instructions or run it from uv's tool bin directory.
 
+For detailed instructions, see the [documentation](docs/index.md). To build the MkDocs site locally:
+
+```sh
+uv run --extra docs mkdocs build --strict
+```
+
 ## Use
 
 - The initial plan contains 222 exercises in each of seven cycles. Cycle one starts tomorrow by default and has a 28-day target. Its initial schedule assigns eight exercises per day, with six on the final day. For later cycles, save a start and target, then use **Plan exercise dates** to schedule unscored exercises. Editing a cycle's start date does not automatically reschedule exercise dates.
