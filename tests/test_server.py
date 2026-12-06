@@ -31,6 +31,22 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(workbook["Exercises"]["G2"].value, "=1+1")
         self.assertEqual(workbook["Exercises"]["G2"].data_type, "s")
         self.assertEqual(workbook["Rapid ratings"]["C2"].value, 1108)
+        self.assertEqual(workbook["Exercises"]["H2"].value, "original")
+
+    def test_export_keeps_sets_separate_and_preserves_book_numbers(self):
+        data = {"version": 2, "sets": [
+            {"id": "one", "name": "Easy", "cycles": [{"cycle": 1}],
+             "exercises": [{"cycle": 1, "position": 1, "score": 0, "note": "old"}]},
+            {"id": "two", "name": "=custom", "cycles": [{"cycle": 1}],
+             "exercises": [{"cycle": 1, "position": 400, "seconds": 43, "note": "new"}]},
+        ], "profiles": {}}
+        workbook = load_workbook(io.BytesIO(export_workbook(data)), data_only=False)
+        self.assertEqual(workbook["Cycles"]["E3"].value, "two")
+        self.assertEqual(workbook["Exercises"]["B3"].value, 400)
+        self.assertEqual(workbook["Exercises"]["D3"].value, 43)
+        self.assertEqual(workbook["Exercises"]["H3"].value, "two")
+        self.assertEqual(workbook["Exercises"]["I3"].value, "=custom")
+        self.assertEqual(workbook["Exercises"]["I3"].data_type, "s")
 
 
 class ServerTests(unittest.TestCase):
@@ -65,7 +81,7 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as conflict:
             self.post("/api/data", {"version": 1, "value": "stale"})
         self.assertEqual(conflict.exception.code, 409)
-        with self.post("/api/data", {"version": 1, "value": "updated"}, revision=revision):
+        with self.post("/api/data", {"version": 2, "value": "updated"}, revision=revision):
             pass
         with urllib.request.urlopen(self.base + "/api/data") as response:
             self.assertEqual(json.load(response)["data"]["value"], "updated")

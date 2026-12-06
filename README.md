@@ -2,6 +2,8 @@
 
 A local-first Python tool for recording repeated chess exercise cycles and exploring public Chess.com Rapid results. The browser interface records training directly; a spreadsheet is not required.
 
+Designed for [The Woodpecker Method](https://www.newinchess.com/the-woodpecker-method) by Axel Smith and Hans Tikkanen. The book has 222 Easy (1–222), 762 Intermediate (223–984), and 144 Advanced (985–1,128) exercises. The app does not contain the exercises.
+
 ## Install and run
 
 Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/). In the project directory:
@@ -29,12 +31,14 @@ uv run --extra docs mkdocs build --strict
 
 ## Use
 
-- The initial plan contains 222 exercises in each of seven cycles. Cycle one starts tomorrow by default and has a 28-day target. Its initial schedule assigns eight exercises per day, with six on the final day. For later cycles, save a start and target, then use **Plan exercise dates** to schedule unscored exercises. Editing a cycle's start date does not automatically reschedule exercise dates.
+- A set is the exercises you repeat; a cycle is one pass through the set, normally up to seven cycles. The initial Easy set contains exercises 1–222. Cycle one starts tomorrow by default and has a 28-day target, with eight exercises per day and six on the final day. Create additional Easy sets or custom inclusive ranges, such as 400–700, with a first-cycle start and target. Switch between sets without losing earlier records.
+- For later cycles, save a start and target, then use **Plan exercise dates** to schedule unscored exercises. Editing a cycle's start date does not automatically reschedule exercise dates.
 - For each attempted exercise, record its actual date, solve seconds, score, maximum available points, and optional note. The timer stops before checking the solution. Save the group before navigating away.
+- When every exercise in a cycle is scored and dated, the latest exercise date becomes its actual finish. You can override the finish manually.
 - A score of zero counts as attempted. A cycle's points percentage is hidden until every scored exercise has a maximum. Session time is the sum of individual solve times and excludes review, research, and breaks.
-- Enter your Chess.com username and choose the first date, then refresh. The app downloads public completed standard Rapid games through the current UTC date and saves a current Rapid rating snapshot. Data is separated by username and retained locally. A refresh is not automatic.
-- Comparison uses equally long before/during windows based on the selected cycle. The app warns if the downloaded date range does not cover the comparison. Game counts, ratings, and results can vary for reasons other than training.
-- Export a JSON backup regularly. Restoring it replaces all current data. XLSX export is for analysis and sharing; it is not a restore format.
+- Enter your Chess.com username and refresh. By default the app downloads all available public completed standard Rapid game archives through the current UTC date and saves a current Rapid rating snapshot. You can instead choose a starting date. Data is separated by username and retained locally. A refresh is not automatic.
+- Comparison uses all cached games before the selected cycle, during its actual dates, and after its actual finish. Before and after can include other cycles. The app warns when complete history has not been refreshed through today. Game counts, ratings, and results can vary for reasons other than training.
+- Export a JSON backup regularly. Restoring it replaces all current data; older single-set backups remain supported. XLSX export includes every set and is for analysis and sharing, not restoration.
 
 ## Privacy and limitations
 

@@ -1,10 +1,20 @@
 # Training
 
+## Sets and cycles
+
+[The Woodpecker Method](https://www.newinchess.com/the-woodpecker-method) by Axel Smith and Hans Tikkanen contains 222 Easy exercises (1–222), 762 Intermediate exercises (223–984), and 144 Advanced exercises (985–1,128). The app does not contain the exercises.
+
+A **set** is the group of exercises you repeat. A **cycle** is one pass through that set, normally repeated for up to seven cycles.
+
+A new tracker starts with the Easy set. To create another, select **Easy** or **Custom range**, enter an optional name, start date, and target days, then select **Create set**. Custom endpoints are inclusive: for example, 400–700 contains 301 exercises. All seven cycles retain the book's exercise numbers. The new set is selected automatically; use the **Set** selector to return to any previous set. Existing records are not replaced.
+
+The first cycle is scheduled across the chosen target days. The app divides the number of exercises by the target days, rounding up to a daily target, then schedules the remainder on the final scheduled day. For small sets or long targets, the schedule may end before the planned finish.
+
 ## Cycle setup
 
 A new tracker contains seven cycles of 222 set positions. Cycle one defaults to a 28-day target, starting the day after the tracker is first opened. The first cycle is scheduled as eight exercises per day for 27 days, then six on the final day. Change the start or target to match your plan.
 
-**Planned finish** is calculated from the start and target. **Actual finish** is separate and should be entered when the set is completed.
+**Planned finish** is calculated from the start and target. **Actual finish** is filled automatically with the latest exercise date once all exercises in that cycle are scored and dated. A start date on or before that finish is required. You can enter or override the actual finish manually; a manually entered date is preserved. If a score is removed, an automatically filled finish is cleared until the cycle is complete again.
 
 For later cycles, a suggested target is half the previous cycle's actual elapsed days, rounded up. Set the next start date after your chosen break. Once the cycle details are saved, use **Plan exercise dates** to distribute unscored exercises over the target days.
 
@@ -13,7 +23,7 @@ For later cycles, a suggested target is half the previous cycle's actual elapsed
 
 ## Record an exercise
 
-1. Choose the cycle and use the arrows to navigate groups of eight.
+1. Choose the set and cycle and use the arrows to navigate groups of eight.
 2. Enter the actual date on which the exercise was attempted.
 3. Enter solve time in seconds, or use **Start** and **Stop** for that row.
 4. Enter the points earned and the maximum points available.

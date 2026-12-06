@@ -33,7 +33,24 @@
 
     <section id="training" class="page">
       <div class="section-title"><div><p class="eyebrow">THE WORK</p><h2>Training dashboard</h2></div>
-        <label class="inline-label">Cycle <select id="cycle-select" aria-label="Select cycle"></select></label></div>
+        <div class="training-selectors"><label class="inline-label">Set <select id="set-select" aria-label="Select set"></select></label>
+        <label class="inline-label">Cycle <select id="cycle-select" aria-label="Select cycle"></select></label></div></div>
+      <section class="card">
+        <div class="card-heading"><div><p class="eyebrow">THE WOODPECKER METHOD</p><h3>Your exercise sets</h3></div>
+          <a href="https://www.newinchess.com/the-woodpecker-method" target="_blank" rel="noopener noreferrer">About the book ↗</a></div>
+        <p class="subtle">A set is the exercises you repeat; a cycle is one pass through that set, normally up to seven cycles. The book has 222 Easy (1–222), 762 Intermediate (223–984), and 144 Advanced (985–1,128) exercises.</p>
+        <p class="hint">Create a new set without replacing previous sets. The app records your progress; it does not contain the exercises.</p>
+        <form id="set-form" class="set-form">
+          <label>Template<select id="set-template"><option value="easy">Easy (1–222)</option><option value="custom">Custom range</option></select></label>
+          <label>First exercise<input id="set-first" type="number" min="1" max="1128" step="1" value="1" readonly required></label>
+          <label>Last exercise<input id="set-last" type="number" min="1" max="1128" step="1" value="222" readonly required></label>
+          <label>Set name (optional)<input id="set-name" maxlength="100" placeholder="Automatically named"></label>
+          <label>First cycle start<input id="set-start" type="date" required></label>
+          <label>Target days<input id="set-target" type="number" min="1" max="366" step="1" value="28" required></label>
+          <button type="submit" class="button primary">Create set</button>
+        </form>
+        <p class="hint">The range is inclusive. Seven cycles use the original exercise numbers; the first cycle is scheduled across the target days.</p>
+      </section>
       <div id="cycle-stats" class="stats-grid"></div>
       <div class="layout">
         <section class="card cycle-card">
@@ -46,7 +63,7 @@
             <button type="submit" class="button primary">Save cycle</button>
             <button type="button" class="button secondary" id="plan-dates">Plan exercise dates</button>
           </form>
-          <p class="hint">A later cycle’s suggested target is half the previous cycle’s actual elapsed days, rounded up. Save a start date and target, then plan dates for unscored exercises. Rest days are between cycles.</p>
+          <p class="hint">The actual finish is filled from the latest exercise date when all exercises are scored. You can override it. A later cycle’s suggested target is half the previous cycle’s actual elapsed days, rounded up. Save a start date and target, then plan dates for unscored exercises. Rest days are between cycles.</p>
         </section>
         <section class="card">
           <div class="card-heading"><div><p class="eyebrow">CONSISTENCY OVER SPEED</p><h3>Cycle progress</h3></div></div>
@@ -72,16 +89,17 @@
       <section class="card">
         <form id="chess-form" class="chess-form">
           <label>Chess.com username<input id="username" autocomplete="off" placeholder="Your username" required pattern="[A-Za-z0-9_\-]{1,50}"></label>
-          <label>Games from (UTC)<input type="date" id="games-from" required></label>
+          <label class="checkbox-label"><input type="checkbox" id="all-history" checked> All available history</label>
+          <label>Games from (UTC)<input type="date" id="games-from" disabled></label>
           <button type="submit" class="button primary" id="refresh-button">Refresh from Chess.com</button>
         </form>
-        <p class="hint">Refresh downloads completed games from the chosen date through today and updates the current Rapid rating. This is a snapshot, not an automatic sync. Cached results persist locally.</p>
+        <p class="hint">Refresh downloads available completed games through today and updates the current Rapid rating. Uncheck all history to choose a start date. Refresh is manual; cached results persist locally.</p>
         <p id="refresh-status" class="subtle"></p>
       </section>
       <div id="chess-stats" class="stats-grid"></div>
       <div class="layout">
         <section class="card"><div class="card-heading"><div><p class="eyebrow">MONTH BY MONTH</p><h3>Rapid results</h3></div></div><div id="monthly-stats"></div></section>
-        <section class="card"><div class="card-heading"><div><p class="eyebrow">BEFORE &amp; DURING</p><h3>Cycle comparison</h3></div></div><div id="comparison"></div><p class="hint">The baseline is the same number of days immediately before the cycle. During uses the actual finish or today, capped at the planned finish. Game dates use UTC.</p></section>
+        <section class="card"><div class="card-heading"><div><p class="eyebrow">BEFORE, DURING &amp; AFTER</p><h3>Cycle comparison</h3></div></div><div id="comparison"></div><p class="hint">Uses the selected set and cycle, with all cached Rapid games before its start and after its actual finish, including games during other cycles. Dates use UTC. Comparisons are descriptive, not proof of cause.</p></section>
       </div>
       <section class="card"><div class="card-heading"><div><p class="eyebrow">THE BIGGER PICTURE</p><h3>Rapid rating history</h3></div></div><div id="rating-history"></div><p class="hint">The line uses the rating reported for each archived game. Saved refresh snapshots are listed separately.</p></section>
       <section class="card"><div class="card-heading"><div><p class="eyebrow">RECENT ACTIVITY</p><h3>Rapid games</h3></div></div>

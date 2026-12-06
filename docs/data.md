@@ -9,10 +9,12 @@ Records are local and unencrypted. Anyone who can access that directory or the l
 ## Backups and exports
 
 - **Export backup** downloads a JSON copy suitable for restoring the app state.
-- **Export XLSX** creates a workbook containing cycles, exercises, Rapid games, and rating snapshots.
+- **Export XLSX** creates a workbook containing all sets' cycles and exercises, Rapid games, and rating snapshots. Cycle and exercise rows include the set ID and name.
 - **Restore backup** replaces current app data after confirmation. It accepts a JSON backup, not the XLSX export.
 
 Save any unsaved cycle and exercise changes, and stop active timers, before exporting. Store backups in a safe location.
+
+Existing single-set records and older JSON backups are migrated to a set without discarding training or Chess.com data.
 
 If two tabs have the app open, a stale save is rejected rather than silently overwriting newer records. Copy any unsaved edits before reloading the stale tab.
 

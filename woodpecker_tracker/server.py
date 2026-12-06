@@ -45,20 +45,30 @@ def read_data(path):
 
 
 def export_workbook(data):
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         raise ValueError("Unsupported data format")
+    if data["version"] == 1:
+        sets = [{"id": "original", "name": "Original set",
+                 "cycles": data.get("cycles", []), "exercises": data.get("exercises", [])}]
+    else:
+        sets = data.get("sets")
+        if not isinstance(sets, list) or not sets:
+            raise ValueError("No training sets to export")
     wb = Workbook()
     cycles = wb.active
     cycles.title = "Cycles"
-    cycles.append(["Cycle", "Target days", "Start date", "Actual finish date"])
-    for cycle in data.get("cycles", []):
-        cycles.append([cycle.get("cycle"), cycle.get("targetDays"), cycle.get("start"), cycle.get("finish")])
+    cycles.append(["Cycle", "Target days", "Start date", "Actual finish date", "Set ID", "Set name"])
     exercises = wb.create_sheet("Exercises")
     exercises.append(["Cycle", "Set position", "Planned / actual date", "Solve time (seconds)",
-                      "Score", "Maximum points", "Note / motif"])
-    for item in data.get("exercises", []):
-        exercises.append([item.get("cycle"), item.get("position"), item.get("date"), item.get("seconds"),
-                          item.get("score"), item.get("maximum"), item.get("note")])
+                      "Score", "Maximum points", "Note / motif", "Set ID", "Set name"])
+    for training_set in sets:
+        for cycle in training_set["cycles"]:
+            cycles.append([cycle.get("cycle"), cycle.get("targetDays"), cycle.get("start"),
+                           cycle.get("finish"), training_set["id"], training_set["name"]])
+        for item in training_set["exercises"]:
+            exercises.append([item.get("cycle"), item.get("position"), item.get("date"), item.get("seconds"),
+                              item.get("score"), item.get("maximum"), item.get("note"),
+                              training_set["id"], training_set["name"]])
     games = wb.create_sheet("Rapid games")
     games.append(["Username", "Game end date (UTC)", "Result", "Color", "Archived game rating",
                   "Opponent rating", "Time control", "Rated", "Game URL", "Note"])
@@ -148,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid request size")
             body = json.loads(self.rfile.read(length))
             if self.path == "/api/data":
-                if not isinstance(body, dict) or body.get("version") != 1:
+                if not isinstance(body, dict) or body.get("version") not in (1, 2):
                     raise ValueError("Unsupported data format")
                 with self.server.state_lock:
                     _, current_revision = read_data(self.data_path)

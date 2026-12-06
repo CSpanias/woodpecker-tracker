@@ -55,55 +55,86 @@ async function persist(next) {
 }
 function clone(value) { return structuredClone(value); }
 
-function emptyData() {
-  const start = addDays(today(), 1);
+function makeSet(name, first, last, start, targetDays) {
+  const count = last - first + 1;
+  const perDay = Math.ceil(count / targetDays);
   return {
-    version: 1,
+    id: crypto.randomUUID(), name, first, last,
     cycles: Array.from({length: 7}, (_, i) => ({
-      cycle: i + 1, start: i === 0 ? start : "", finish: "", targetDays: i === 0 ? 28 : null,
+      cycle: i + 1, start: i === 0 ? start : "", finish: "", targetDays: i === 0 ? targetDays : null,
     })),
-    exercises: Array.from({length: 7 * 222}, (_, i) => ({
-      cycle: Math.floor(i / 222) + 1,
-      position: (i % 222) + 1,
-      date: i < 222 ? addDays(start, Math.floor(i / 8)) : "",
+    exercises: Array.from({length: 7 * count}, (_, i) => ({
+      cycle: Math.floor(i / count) + 1,
+      position: first + (i % count),
+      date: i < count ? addDays(start, Math.floor(i / perDay)) : "",
       seconds: null, score: null, maximum: null, note: "",
     })),
-    profiles: {},
+  };
+}
+function emptyData() {
+  const start = addDays(today(), 1);
+  const set = makeSet("Easy (1–222)", 1, 222, start, 28);
+  return {version: 2, sets: [set], activeSetId: set.id, profiles: {}};
+}
+function migrateData(data) {
+  if (!data || data.version !== 1) return data;
+  if (!Array.isArray(data.exercises) || !data.exercises.length || !Array.isArray(data.cycles)) {
+    throw new Error("Unsupported or incomplete backup.");
+  }
+  const {cycles, exercises, ...rest} = data;
+  const first = exercises.reduce((min, e) => Math.min(min, e.position), Infinity);
+  const last = exercises.reduce((max, e) => Math.max(max, e.position), -Infinity);
+  const name = first === 1 && last === 222 ? "Easy (1–222)" : `Exercises ${first}–${last}`;
+  const set = {id: "original", name, first, last, cycles, exercises};
+  return {
+    ...rest, version: 2, sets: [set], activeSetId: set.id,
   };
 }
 function validateData(data) {
-  if (!data || data.version !== 1 || !Array.isArray(data.cycles) ||
-      data.cycles.length !== 7 || !Array.isArray(data.exercises) ||
-      !data.exercises.length || !data.profiles || typeof data.profiles !== "object" ||
+  if (!data || data.version !== 2 || !Array.isArray(data.sets) || !data.sets.length ||
+      !data.profiles || typeof data.profiles !== "object" ||
       Array.isArray(data.profiles)) {
     throw new Error("Unsupported or incomplete backup.");
   }
-  const cycleIds = new Set(data.cycles.map((c) => c.cycle));
-  if (cycleIds.size !== 7 || [...cycleIds].some((c) => !isInteger(c, 1) || c > 7)) {
-    throw new Error("Backup must contain cycles 1 through 7.");
-  }
-  const seen = new Set();
-  for (const e of data.exercises) {
-    if (!cycleIds.has(e.cycle) || !isInteger(e.position, 1) ||
-        (e.seconds !== null && !isInteger(e.seconds)) ||
-        (e.score !== null && !isInteger(e.score)) ||
-        (e.maximum !== null && !isInteger(e.maximum, 1)) ||
-        (e.score !== null && e.maximum !== null && e.score > e.maximum)) {
-      throw new Error("Backup contains invalid exercise data.");
+  const setIds = new Set();
+  for (const set of data.sets) {
+    if (!set || typeof set.id !== "string" || !set.id || setIds.has(set.id) ||
+        typeof set.name !== "string" || !set.name.trim() ||
+        !isInteger(set.first, 1) || !isInteger(set.last, set.first) ||
+        !Array.isArray(set.cycles) || set.cycles.length !== 7 ||
+        !Array.isArray(set.exercises) || !set.exercises.length) {
+      throw new Error("Backup contains an invalid set.");
     }
-    const key = `${e.cycle}:${e.position}`;
-    if (seen.has(key)) throw new Error("Backup contains duplicate exercises.");
-    seen.add(key);
+    setIds.add(set.id);
+    const cycleIds = new Set(set.cycles.map((c) => c.cycle));
+    if (cycleIds.size !== 7 || [...cycleIds].some((c) => !isInteger(c, 1) || c > 7)) {
+      throw new Error("Backup must contain cycles 1 through 7 for each set.");
+    }
+    const seen = new Set();
+    for (const e of set.exercises) {
+      if (!cycleIds.has(e.cycle) || !isInteger(e.position, 1) ||
+          (e.seconds !== null && !isInteger(e.seconds)) ||
+          (e.score !== null && !isInteger(e.score)) ||
+          (e.maximum !== null && !isInteger(e.maximum, 1)) ||
+          (e.score !== null && e.maximum !== null && e.score > e.maximum)) {
+        throw new Error("Backup contains invalid exercise data.");
+      }
+      const key = `${e.cycle}:${e.position}`;
+      if (seen.has(key)) throw new Error("Backup contains duplicate exercises.");
+      seen.add(key);
+    }
   }
+  if (!setIds.has(data.activeSetId)) throw new Error("Backup has no selected set.");
   for (const [user, profile] of Object.entries(data.profiles)) {
     if (!USERNAME.test(user) || !Array.isArray(profile.games) || !Array.isArray(profile.ratings)) {
       throw new Error("Backup contains invalid Chess.com profile data.");
     }
   }
 }
-function chosenCycle() { return state.cycles.find((c) => c.cycle === cycleNo); }
+function selectedSet(data = state) { return data.sets.find((set) => set.id === data.activeSetId); }
+function chosenCycle() { return selectedSet().cycles.find((c) => c.cycle === cycleNo); }
 function exercisesFor(cycle) {
-  return state.exercises.filter((e) => e.cycle === cycle).sort((a, b) => a.position - b.position);
+  return selectedSet().exercises.filter((e) => e.cycle === cycle).sort((a, b) => a.position - b.position);
 }
 function elapsedDays(c) {
   if (!c.start || !c.finish) return null;
@@ -112,7 +143,7 @@ function elapsedDays(c) {
 }
 function targetFor(cycle) {
   if (cycle.targetDays != null) return cycle.targetDays;
-  const previous = state.cycles.find((c) => c.cycle === cycle.cycle - 1);
+  const previous = selectedSet().cycles.find((c) => c.cycle === cycle.cycle - 1);
   const previousDays = previous && elapsedDays(previous);
   return previousDays ? Math.ceil(previousDays / 2) : null;
 }
@@ -132,6 +163,9 @@ function trainingStats(items) {
   return {scored, timed, points, missing, maximum, seconds: timed.reduce((s, e) => s + e.seconds, 0)};
 }
 function renderTraining() {
+  $("#set-select").innerHTML = state.sets.map((set) =>
+    `<option value="${escapeHTML(set.id)}">${escapeHTML(set.name)}</option>`).join("");
+  $("#set-select").value = state.activeSetId;
   const cycle = chosenCycle();
   const items = exercisesFor(cycleNo);
   const stats = trainingStats(items);
@@ -147,7 +181,7 @@ function renderTraining() {
   $("#cycle-target").placeholder = targetFor(cycle) ? `Suggested: ${targetFor(cycle)}` : "Set a target";
   $("#cycle-finish").value = cycle.finish;
   $("#planned-finish").textContent = displayDate(plannedFinish(cycle));
-  $("#progress-bars").innerHTML = state.cycles.map((c) => {
+  $("#progress-bars").innerHTML = selectedSet().cycles.map((c) => {
     const all = exercisesFor(c.cycle);
     const completed = all.filter((e) => e.score !== null).length;
     const width = all.length ? Math.min(100, 100 * completed / all.length) : 0;
@@ -181,7 +215,7 @@ function renderExercises(items) {
 }
 function dirtyExerciseRows() {
   return [...$("#exercise-rows").querySelectorAll("tr")].some((row) => {
-    const item = state.exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
+    const item = selectedSet().exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
     return [...row.querySelectorAll("input")].some((input) => {
       const old = item[input.dataset.field];
       return input.value !== String(old ?? "");
@@ -199,6 +233,25 @@ function dirtyCycle() {
 }
 function canLeaveCycle() {
   return !dirtyCycle() || window.confirm("Discard unsaved cycle edits? Save the cycle first to keep them.");
+}
+function updateAutomaticFinish(set, cycle) {
+  const items = set.exercises.filter((e) => e.cycle === cycle.cycle);
+  if (!items.length || items.some((e) => e.score === null)) {
+    if (cycle.finishAuto) { cycle.finish = ""; cycle.finishAuto = false; }
+    return "";
+  }
+  if (cycle.finish && !cycle.finishAuto) return "";
+  if (items.some((e) => !e.date)) {
+    cycle.finish = ""; cycle.finishAuto = false;
+    return "Add an actual date for every scored exercise to calculate the finish.";
+  }
+  const finish = items.reduce((latest, e) => e.date > latest ? e.date : latest, "");
+  if (!cycle.start || finish < cycle.start) {
+    cycle.finish = ""; cycle.finishAuto = false;
+    return "Set a cycle start on or before the last exercise date to calculate the finish.";
+  }
+  cycle.finish = finish; cycle.finishAuto = true;
+  return "";
 }
 function readNumber(input, minimum) {
   if (input.value === "") return null;
@@ -231,7 +284,9 @@ function renderChess() {
     stat("Rapid games", games.length, "cached completed games") +
     stat("Game score", gameScore(games), "wins + half of draws") +
     stat("W / D / L", `${wins} / ${draws} / ${losses}`, "cached period");
-  $("#refresh-status").textContent = profile?.refreshedAt ? `Last refreshed: ${profile.refreshedAt}. Fetched from ${profile.coverageFrom} to ${profile.coverageThrough} (UTC).` : "Not refreshed yet. Refresh to see games.";
+  $("#refresh-status").textContent = profile?.refreshedAt
+    ? `Last refreshed: ${profile.refreshedAt}. ${profile.allHistory ? "All available history" : `Continuous coverage from ${profile.coverageFrom}`} through ${profile.coverageThrough} (UTC).`
+    : "Not refreshed yet. Refresh to see games.";
   const months = {};
   for (const game of games) (months[game.date.slice(0, 7)] ||= []).push(game);
   $("#monthly-stats").innerHTML = Object.entries(months).sort(([a], [b]) => b.localeCompare(a)).map(([month, list]) => {
@@ -261,31 +316,35 @@ function renderRatingHistory(profile) {
 }
 function renderComparison(profile) {
   const cycle = chosenCycle();
-  const target = targetFor(cycle);
-  if (!cycle.start || !target) {
-    $("#comparison").innerHTML = '<p class="subtle">Add a start date and target for the selected cycle.</p>';
+  if (!cycle.start) {
+    $("#comparison").innerHTML = '<p class="subtle">Add a start date for the selected cycle.</p>';
     return;
   }
-  const end = cycle.finish || [today(), plannedFinish(cycle)].sort()[0];
-  if (end < cycle.start) {
-    $("#comparison").innerHTML = '<p class="subtle">This cycle has not started yet.</p>';
-    return;
-  }
-  const length = Math.round((dateNumber(end) - dateNumber(cycle.start)) / DAY) + 1;
-  const before = addDays(cycle.start, -length);
-  const games = profile?.games || [];
-  const baseline = games.filter((g) => g.date >= before && g.date < cycle.start);
-  const during = games.filter((g) => g.date >= cycle.start && g.date <= end);
-  const covered = profile?.coverageFrom && profile.coverageFrom <= before &&
-    profile.coverageThrough && profile.coverageThrough >= end;
+  const now = today();
+  const games = (profile?.games || []).filter((g) => g.date <= now);
+  const before = games.filter((g) => g.date < cycle.start);
+  const during = games.filter((g) => g.date >= cycle.start && (!cycle.finish || g.date <= cycle.finish));
+  const after = cycle.finish && cycle.finish <= now ? games.filter((g) => g.date > cycle.finish) : [];
   const description = (list) => {
     const opponents = list.filter((g) => Number.isFinite(g.opponentRating));
     const average = opponents.length ? Math.round(opponents.reduce((sum, g) => sum + g.opponentRating, 0) / opponents.length) : null;
-    return `${list.length} games · ${gameScore(list)} · ${results(list).join(" / ")} W/D/L${average === null ? "" : ` · avg opponent ${average}`}`;
+    const ratings = list.filter((g) => Number.isFinite(g.rating)).sort((a, b) => (a.endTime || a.date).localeCompare(b.endTime || b.date));
+    const rating = ratings.length === 1 ? ` · archived rating ${ratings[0].rating}`
+      : ratings.length ? ` · archived ratings ${ratings[0].rating} → ${ratings.at(-1).rating}` : "";
+    return `${list.length} ${list.length === 1 ? "game" : "games"} · ${gameScore(list)} · ${results(list).join(" / ")} W/D/L${average === null ? "" : ` · avg opponent ${average}`}${rating}`;
   };
-  $("#comparison").innerHTML = `<div class="comparison-row"><span>Before<br><small class="muted">${before} to ${addDays(cycle.start, -1)}</small></span><strong>${escapeHTML(description(baseline))}</strong></div>
-    <div class="comparison-row"><span>During<br><small class="muted">${cycle.start} to ${end}</small></span><strong>${escapeHTML(description(during))}</strong></div>
-    ${covered ? "" : '<p class="hint">Coverage is incomplete or unverified. Refresh from at least the baseline start date to compare reliably.</p>'}`;
+  const duringDates = cycle.start > now ? "Not started yet"
+    : `${cycle.start} to ${cycle.finish && cycle.finish < now ? cycle.finish : now}${!cycle.finish || cycle.finish > now ? " (ongoing)" : ""}`;
+  const afterDates = cycle.finish && cycle.finish < now ? `${addDays(cycle.finish, 1)} to ${now}`
+    : cycle.finish === now ? "No days have elapsed since the finish" : "Available after actual finish";
+  const coverage = profile?.allHistory && profile.coverageThrough >= now
+    ? "All available history refreshed through today."
+    : "Only cached games are included. Refresh all available history to fill earlier dates and update current results.";
+  $("#comparison").innerHTML = `<p class="subtle">${escapeHTML(selectedSet().name)} · Cycle ${cycle.cycle}</p>
+    <div class="comparison-row"><span>Before<br><small class="muted">Through ${escapeHTML(addDays(cycle.start, -1))}</small></span><strong>${escapeHTML(description(before))}</strong></div>
+    <div class="comparison-row"><span>During<br><small class="muted">${escapeHTML(duringDates)}</small></span><strong>${cycle.start > now ? "—" : escapeHTML(description(during))}</strong></div>
+    <div class="comparison-row"><span>After<br><small class="muted">${escapeHTML(afterDates)}</small></span><strong>${!cycle.finish || cycle.finish > now ? "—" : escapeHTML(description(after))}</strong></div>
+    <p class="hint">${escapeHTML(coverage)} Archived game ratings are as reported by Chess.com, not necessarily pre-game ratings.</p>`;
 }
 
 const DRAW_RESULTS = new Set(["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"]);
@@ -310,17 +369,32 @@ async function chessRequest(url) {
 }
 async function fetchChess(user, start, progress) {
   const now = today();
-  if (!start || start > now) throw new Error("Choose a start date no later than today.");
-  const months = [];
-  let year = Number(start.slice(0, 4)), month = Number(start.slice(5, 7));
-  const lastYear = Number(now.slice(0, 4)), lastMonth = Number(now.slice(5, 7));
-  while (year < lastYear || (year === lastYear && month <= lastMonth)) {
-    months.push(`${year}/${String(month).padStart(2, "0")}`);
-    month++;
-    if (month === 13) { month = 1; year++; }
-    if (months.length > 120) throw new Error("Choose a date within the last 10 years.");
-  }
+  if (start && start > now) throw new Error("Choose a start date no later than today.");
   const prefix = `https://api.chess.com/pub/player/${encodeURIComponent(user)}`;
+  const months = [];
+  if (!start) {
+    progress("Finding available archives…");
+    const archives = await chessRequest(`${prefix}/games/archives`);
+    if (!Array.isArray(archives.archives)) throw new Error("Invalid Chess.com archive list.");
+    for (const archive of archives.archives) {
+      if (typeof archive !== "string") throw new Error("Invalid Chess.com archive URL.");
+      const match = archive.match(/\/(\d{4})\/(0[1-9]|1[0-2])$/);
+      if (!match) throw new Error("Invalid Chess.com archive URL.");
+      const month = `${match[1]}/${match[2]}`;
+      if (month.replace("/", "-") <= now.slice(0, 7)) months.push(month);
+    }
+    months.sort();
+    start = months.length ? `${months[0].replace("/", "-")}-01` : "0001-01-01";
+  } else {
+    let year = Number(start.slice(0, 4)), month = Number(start.slice(5, 7));
+    const lastYear = Number(now.slice(0, 4)), lastMonth = Number(now.slice(5, 7));
+    while (year < lastYear || (year === lastYear && month <= lastMonth)) {
+      months.push(`${year}/${String(month).padStart(2, "0")}`);
+      month++;
+      if (month === 13) { month = 1; year++; }
+      if (months.length > 120) throw new Error("Choose a date within the last 10 years, or select all available history.");
+    }
+  }
   const stats = await chessRequest(`${prefix}/stats`);
   const games = [];
   for (const [index, monthPath] of months.entries()) {
@@ -332,7 +406,7 @@ async function fetchChess(user, start, progress) {
       if (game && game.date >= start && game.date <= now) games.push(game);
     }
   }
-  return {games, currentRating: stats.chess_rapid?.last?.rating ?? null, through: now};
+  return {games, currentRating: stats.chess_rapid?.last?.rating ?? null, from: start, through: now};
 }
 function mergeGames(existing, fresh) {
   const byUrl = new Map(existing.map((g) => [g.url, g]));
@@ -360,6 +434,47 @@ function registerEvents() {
     }
     for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== tab.dataset.tab;
     if (tab.dataset.tab === "chess") renderChess();
+  });
+  $("#set-select").addEventListener("change", async (event) => {
+    const select = event.target;
+    if (!canLeaveGroup() || !canLeaveCycle()) { select.value = state.activeSetId; return; }
+    try {
+      const next = clone(state);
+      next.activeSetId = select.value;
+      select.disabled = true;
+      await persist(next);
+      cycleNo = 1; groupNo = 0; $("#cycle-select").value = "1";
+      renderTraining(); renderChess();
+    } catch (error) { select.value = state.activeSetId; notify(error.message, true); }
+    finally { select.disabled = false; }
+  });
+  $("#set-template").addEventListener("change", (event) => {
+    const easy = event.target.value === "easy";
+    $("#set-first").readOnly = easy;
+    $("#set-last").readOnly = easy;
+    if (easy) { $("#set-first").value = "1"; $("#set-last").value = "222"; }
+  });
+  $("#set-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    try {
+      if (!canLeaveGroup() || !canLeaveCycle()) return;
+      const first = readNumber($("#set-first"), 1), last = readNumber($("#set-last"), 1);
+      const target = readNumber($("#set-target"), 1), start = $("#set-start").value;
+      if (first === null || last === null || first > last || last > 1128) {
+        throw new Error("Choose an inclusive exercise range between 1 and 1128.");
+      }
+      if (!start || target === null || target > 366) throw new Error("Choose a start date and a target of 1 to 366 days.");
+      const name = $("#set-name").value.trim() ||
+        ($("#set-template").value === "easy" ? "Easy (1–222)" : `Exercises ${first}–${last}`);
+      const set = makeSet(name, first, last, start, target);
+      const next = clone(state);
+      next.sets.push(set); next.activeSetId = set.id;
+      setBusy(button, true, "Creating…"); await persist(next);
+      cycleNo = 1; groupNo = 0; $("#cycle-select").value = "1";
+      $("#set-name").value = "";
+      renderTraining(); renderChess(); notify(`Created set: ${name}.`);
+    } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
   });
   $("#cycle-select").addEventListener("change", (event) => {
     if (!canLeaveGroup() || !canLeaveCycle()) { event.target.value = cycleNo; return; }
@@ -390,12 +505,15 @@ function registerEvents() {
     const button = event.submitter;
     try {
       if (!canLeaveGroup()) return;
-      const next = clone(state), cycle = next.cycles.find((c) => c.cycle === cycleNo);
+      const next = clone(state), set = selectedSet(next), cycle = set.cycles.find((c) => c.cycle === cycleNo);
       cycle.start = $("#cycle-start").value;
-      cycle.finish = $("#cycle-finish").value;
+      const finish = $("#cycle-finish").value;
+      if (finish !== cycle.finish) cycle.finishAuto = false;
+      cycle.finish = finish;
       cycle.targetDays = readNumber($("#cycle-target"), 1);
       if (cycle.finish && (!cycle.start || cycle.finish < cycle.start)) throw new Error("Finish must be on or after the start date.");
-      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); notify("Cycle saved.");
+      const warning = updateAutomaticFinish(set, cycle);
+      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); renderChess(); notify(`Cycle saved.${warning ? ` ${warning}` : ""}`);
     } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
   });
   $("#plan-dates").addEventListener("click", async (event) => {
@@ -407,7 +525,7 @@ function registerEvents() {
       if (!cycle.start || !target) throw new Error("Enter a cycle start date and target before planning.");
       if (!window.confirm("Replace planned dates for unscored exercises in this cycle? Scored exercise dates will be kept.")) return;
       const next = clone(state);
-      const items = next.exercises.filter((e) => e.cycle === cycleNo).sort((a, b) => a.position - b.position);
+      const items = selectedSet(next).exercises.filter((e) => e.cycle === cycleNo).sort((a, b) => a.position - b.position);
       const perDay = Math.ceil(items.length / target);
       items.forEach((item, index) => { if (item.score === null) item.date = addDays(cycle.start, Math.floor(index / perDay)); });
       setBusy(button, true, "Planning…"); await persist(next); renderTraining(); notify("Exercise dates planned.");
@@ -420,7 +538,7 @@ function registerEvents() {
       if (!canLeaveCycle()) return;
       const next = clone(state);
       for (const row of $("#exercise-rows").querySelectorAll("tr")) {
-        const item = next.exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
+        const item = selectedSet(next).exercises.find((e) => e.cycle === cycleNo && e.position === Number(row.dataset.position));
         item.date = row.querySelector('[data-field="date"]').value;
         item.seconds = readNumber(row.querySelector('[data-field="seconds"]'), 0);
         item.score = readNumber(row.querySelector('[data-field="score"]'), 0);
@@ -429,7 +547,9 @@ function registerEvents() {
         if (item.score !== null && !item.date) throw new Error(`Exercise ${item.position}: a scored exercise needs its actual date.`);
         if (item.score !== null && item.maximum !== null && item.score > item.maximum) throw new Error(`Exercise ${item.position}: score cannot exceed maximum.`);
       }
-      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); notify("Exercises saved locally.");
+      const set = selectedSet(next), cycle = set.cycles.find((c) => c.cycle === cycleNo);
+      const warning = updateAutomaticFinish(set, cycle);
+      setBusy(button, true, "Saving…"); await persist(next); renderTraining(); renderChess(); notify(`Exercises saved locally.${warning ? ` ${warning}` : ""}`);
     } catch (error) { notify(error.message, true); } finally { setBusy(button, false); }
   });
   $("#chess-form").addEventListener("submit", async (event) => {
@@ -439,11 +559,14 @@ function registerEvents() {
       if (!USERNAME.test(user)) throw new Error("Enter a valid Chess.com username.");
       if (loading) return;
       loading = true; setBusy(button, true, "Refreshing…");
-      const fetched = await fetchChess(user, $("#games-from").value, (text) => { $("#refresh-status").textContent = text; });
+      const allHistory = $("#all-history").checked;
+      const start = allHistory ? "" : $("#games-from").value;
+      if (!allHistory && !start) throw new Error("Choose a start date or select all available history.");
+      const fetched = await fetchChess(user, start, (text) => { $("#refresh-status").textContent = text; });
       const next = clone(state);
       const old = next.profiles[user] || {games: [], ratings: []};
       next.activeUser = user;
-      const from = $("#games-from").value;
+      const from = fetched.from;
       const overlaps = old.coverageFrom && old.coverageThrough && from <= addDays(old.coverageThrough, 1) && fetched.through >= old.coverageFrom;
       const ratings = [...old.ratings];
       if (fetched.currentRating !== null) {
@@ -453,11 +576,16 @@ function registerEvents() {
       }
       next.profiles[user] = {...old, ratings, games: mergeGames(old.games, fetched.games), currentRating: fetched.currentRating,
         coverageFrom: overlaps ? [from, old.coverageFrom].sort()[0] : from,
-        coverageThrough: fetched.through, refreshedAt: new Date().toISOString()};
+        coverageThrough: fetched.through, allHistory: allHistory || !!(overlaps && old.allHistory),
+        refreshedAt: new Date().toISOString()};
       await persist(next); activeUser = user; renderChess(); notify(`Refreshed ${fetched.games.length} Rapid games for ${user}.`);
     } catch (error) { renderChess(); notify(error.message, true); } finally { loading = false; setBusy(button, false); }
   });
   $("#username").addEventListener("change", (e) => { activeUser = e.target.value.trim().toLowerCase(); renderChess(); });
+  $("#all-history").addEventListener("change", (e) => {
+    $("#games-from").disabled = e.target.checked;
+    $("#games-from").required = !e.target.checked;
+  });
   $("#backup-button").addEventListener("click", () => {
     if (timer || dirtyExerciseRows() || dirtyCycle()) { notify("Save your changes and stop any timer before exporting.", true); return; }
     download(new Blob([JSON.stringify(state, null, 2)], {type: "application/json"}), "woodpecker-backup.json");
@@ -469,11 +597,12 @@ function registerEvents() {
   });
   $("#restore-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!canLeaveGroup() || !canLeaveCycle()) return;
     if (!window.confirm("Restoring replaces all current app data. Continue?")) return;
     const button = event.submitter;
     try {
       setBusy(button, true, "Restoring…");
-      const next = JSON.parse(await $("#backup-file").files[0].text());
+      const next = migrateData(JSON.parse(await $("#backup-file").files[0].text()));
       validateData(next); await persist(next); cycleNo = 1; groupNo = 0; $("#cycle-select").value = "1";
       activeUser = state.activeUser || Object.keys(state.profiles)[0] || ""; $("#username").value = activeUser;
       renderTraining(); renderChess(); notify("Backup restored.");
@@ -487,14 +616,18 @@ async function main() {
     const responseData = await response.json();
     const data = responseData.data;
     revision = responseData.revision;
-    state = data || emptyData();
+    state = data ? migrateData(data) : emptyData();
     validateData(state);
-    $("#cycle-select").innerHTML = state.cycles.map((c) => `<option value="${c.cycle}">Cycle ${c.cycle}</option>`).join("");
+    $("#cycle-select").innerHTML = selectedSet().cycles.map((c) => `<option value="${c.cycle}">Cycle ${c.cycle}</option>`).join("");
     activeUser = state.activeUser || Object.keys(state.profiles)[0] || "";
     $("#username").value = activeUser;
     $("#games-from").value = addDays(chosenCycle().start || today(), -28);
+    $("#set-start").value = addDays(today(), 1);
     registerEvents(); renderTraining(); renderChess();
-    if (!data) { await persist(state); notify("New tracker ready. Enter your training directly in the app."); }
+    if (!data || data.version === 1) {
+      await persist(state);
+      notify(data ? "Your existing training records were preserved in the original set." : "New tracker ready. Enter your training directly in the app.");
+    }
   } catch (error) { notify(`Unable to start: ${error.message}`, true); }
 }
 main();
