@@ -25,6 +25,8 @@ For later cycles, a suggested target is half the previous cycle's actual elapsed
 
 ## Record an exercise
 
+When you open or reload the app, it selects the first cycle with an unscored exercise in the active set and shows the group containing that exercise. A score of zero counts as scored. If every cycle is scored, it shows the last group of the last cycle. You can still select any cycle or group manually; the app does not change your records or start dates when choosing where to open.
+
 1. Choose the set and cycle and use the arrows to navigate groups of eight.
 2. Enter the actual date on which the exercise was attempted.
 3. Enter solve time in seconds, or use **Start** and **Stop** for that row.

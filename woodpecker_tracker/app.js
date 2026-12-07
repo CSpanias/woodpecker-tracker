@@ -2,6 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const DAY = 86400000;
+const GROUP_SIZE = 8;
 const USERNAME = /^[A-Za-z0-9_-]{1,50}$/;
 let state;
 let cycleNo = 1;
@@ -203,9 +204,9 @@ function renderTraining() {
   renderExercises(items);
 }
 function renderExercises(items) {
-  const groups = Math.ceil(items.length / 8);
+  const groups = Math.ceil(items.length / GROUP_SIZE);
   groupNo = Math.max(0, Math.min(groupNo, groups - 1));
-  const subset = items.slice(groupNo * 8, groupNo * 8 + 8);
+  const subset = items.slice(groupNo * GROUP_SIZE, groupNo * GROUP_SIZE + GROUP_SIZE);
   $("#group-label").textContent = groups ? `Group ${groupNo + 1} of ${groups}` : "No exercises";
   $("#prev-group").disabled = groupNo === 0;
   $("#next-group").disabled = groupNo >= groups - 1;
@@ -670,7 +671,16 @@ async function main() {
     revision = responseData.revision;
     state = data ? migrateData(data) : emptyData();
     validateData(state);
+    for (const cycle of [...selectedSet().cycles].sort((a, b) => a.cycle - b.cycle)) {
+      const items = exercisesFor(cycle.cycle);
+      if (!items.length) continue;
+      cycleNo = cycle.cycle;
+      const incomplete = items.findIndex((item) => item.score === null);
+      groupNo = Math.floor((incomplete < 0 ? items.length - 1 : incomplete) / GROUP_SIZE);
+      if (incomplete >= 0) break;
+    }
     $("#cycle-select").innerHTML = selectedSet().cycles.map((c) => `<option value="${c.cycle}">Cycle ${c.cycle}</option>`).join("");
+    $("#cycle-select").value = String(cycleNo);
     activeUser = state.activeUser || Object.keys(state.profiles)[0] || "";
     $("#username").value = activeUser;
     $("#games-from").value = addDays(chosenCycle().start || today(), -28);

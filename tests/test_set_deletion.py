@@ -108,6 +108,8 @@ class TrackerBrowserTests(unittest.TestCase):
         self.page.reload()
         self.page.wait_for_selector("#set-select option", state="attached")
         self.assertEqual(self.page.locator("#set-select").input_value(), "recorded")
+        self.assertEqual(self.page.locator("#cycle-select").input_value(), "2")
+        self.page.select_option("#cycle-select", "1")
         self.assertEqual(self.page.locator('[data-field="score"]').input_value(), "0")
         self.assertTrue(self.page.locator("#delete-set").is_disabled())
 
@@ -163,6 +165,7 @@ class TrackerBrowserTests(unittest.TestCase):
         self.page.clock.install(time="2026-12-06T12:00:00Z")
         self.page.reload()
         self.page.wait_for_selector("#set-select option", state="attached")
+        self.page.select_option("#cycle-select", "1")
         self.page.locator('[data-tab="data"]').click()
 
         with self.page.expect_download() as backup_event:
@@ -219,12 +222,58 @@ class TrackerBrowserTests(unittest.TestCase):
         write_json(Handler.data_path, self.data)
         self.page.reload()
         self.page.wait_for_selector("#set-select option", state="attached")
+        self.page.select_option("#cycle-select", "1")
         self.page.locator('[data-tab="data"]').click()
         with self.page.expect_download() as event:
             self.page.locator("#backup-button").click()
         name = event.value.suggested_filename
         self.assertTrue(name.endswith("-more-C1.json"))
         self.assertLess(len(name), 220)
+
+    def test_startup_finds_first_unscored_group_without_changing_records(self):
+        selected = self.data["sets"][0]
+        selected["first"], selected["last"] = 400, 416
+        selected["exercises"] = [
+            {"cycle": cycle, "position": position, "date": "", "seconds": None,
+             "score": 0 if cycle == 1 and position < 410 else None,
+             "maximum": None, "note": ""}
+            for cycle in range(1, 8) for position in range(400, 417)
+        ]
+        write_json(Handler.data_path, self.data)
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.assertEqual(self.page.locator("#cycle-select").input_value(), "1")
+        self.assertEqual(self.page.locator("#group-label").inner_text(), "Group 2 of 3")
+        self.assertEqual(self.page.locator("#exercise-rows tr").first.get_attribute("data-position"), "408")
+        self.assertEqual(self.saved_data(), self.data)
+        self.page.locator("#prev-group").click()
+        self.assertEqual(self.page.locator("#group-label").inner_text(), "Group 1 of 3")
+
+    def test_startup_moves_to_next_incomplete_cycle_and_handles_all_complete(self):
+        selected = self.data["sets"][0]
+        selected["last"] = 9
+        selected["exercises"] = [
+            {"cycle": cycle, "position": position, "date": "", "seconds": None,
+             "score": 0 if cycle == 1 or (cycle == 2 and position <= 8) else None,
+             "maximum": None, "note": ""}
+            for cycle in range(1, 8) for position in range(1, 10)
+        ]
+        write_json(Handler.data_path, self.data)
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.assertEqual(self.page.locator("#cycle-select").input_value(), "2")
+        self.assertEqual(self.page.locator("#group-label").inner_text(), "Group 2 of 2")
+        self.assertEqual(self.page.locator("#exercise-rows tr").first.get_attribute("data-position"), "9")
+        self.assertEqual(self.saved_data(), self.data)
+
+        for exercise in selected["exercises"]:
+            exercise["score"] = 0
+        write_json(Handler.data_path, self.data)
+        self.page.reload()
+        self.page.wait_for_selector("#set-select option", state="attached")
+        self.assertEqual(self.page.locator("#cycle-select").input_value(), "7")
+        self.assertEqual(self.page.locator("#group-label").inner_text(), "Group 2 of 2")
+        self.assertEqual(self.saved_data(), self.data)
 
 
 if __name__ == "__main__":
